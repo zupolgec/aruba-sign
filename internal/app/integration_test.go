@@ -119,7 +119,7 @@ func integrationCLI(t *testing.T) (*CLI, *fakeAruba, string) {
 	keyring.MockInit()
 	secret, _ := json.Marshal(Credentials{User: "test-user", Password: "test-password", OTPURI: "otpauth://totp/test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&digits=8"})
 	keyring.Set("aruba-sign", "test", string(secret))
-	cfg := Config{1, "test", map[string]Profile{"test": {Store: "keychain", Key: "test", Endpoint: DefaultEndpoint, Domain: "firma"}}}
+	cfg := Config{SchemaVersion: 1, Default: "test", Profiles: map[string]Profile{"test": {Store: "keychain", Key: "test", Endpoint: DefaultEndpoint, Domain: "firma"}}}
 	path := filepath.Join(dir, "profiles.json")
 	if e := saveConfig(path, cfg); e != nil {
 		t.Fatal(e)
@@ -136,7 +136,7 @@ func executeOperation(c *CLI, op string, args ...string) error {
 
 func TestTimestampManifestDoesNotCarryPreflightStatError(t *testing.T) {
 	c, f, dir := integrationCLI(t)
-	config := Config{1, "public", map[string]Profile{"public": {Store: "none", TSAURL: "https://tsa.example.test/tsr"}}}
+	config := Config{SchemaVersion: 1, Default: "public", Profiles: map[string]Profile{"public": {Store: "none", TSAURL: "https://tsa.example.test/tsr"}}}
 	if e := saveConfig(c.ConfigPath, config); e != nil {
 		t.Fatal(e)
 	}

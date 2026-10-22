@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,7 +77,7 @@ func Run(ctx context.Context, args []string, out, errout io.Writer) error {
 	f.StringVar(&c.OutputDir, "output-dir", "", "directory output esistente")
 	f.BoolVar(&c.JSON, "json", false, "report JSON versionato")
 	f.BoolVar(&c.NonInteractive, "non-interactive", false, "non richiedere input interattivo")
-	root.AddCommand(c.profileCommand(), c.verifyCommand(false), c.verifyCommand(true), c.extractCommand(), c.doctorCommand(), c.capabilitiesCommand())
+	root.AddCommand(c.profileCommand(), c.appearanceCommand(), c.verifyCommand(false), c.verifyCommand(true), c.extractCommand(), c.doctorCommand(), c.capabilitiesCommand())
 	for _, op := range []string{"sign", "cosign", "countersign", "timestamp"} {
 		root.AddCommand(c.operationCommand(op))
 	}
@@ -237,7 +239,102 @@ func (c *CLI) profileCommand() *cobra.Command {
 		return nil
 	}}
 	importOTP.Flags().IntVar(&seedFD, "secret-fd", -1, "descriptor privato contenente URI otpauth")
-	root.AddCommand(add, importOTP)
+	var allow, defaultAppearance string
+	setAppearances := &cobra.Command{Use: "set-appearances PROFILE", Args: cobra.ExactArgs(1), Short: "Aspetti della firma visibile consentiti e predefinito per un profilo", RunE: func(cmd *cobra.Command, args []string) error {
+		path, cfg, e := c.config()
+		if e != nil {
+			return e
+		}
+		p, ok := cfg.Profiles[args[0]]
+		if !ok {
+			return fail(2, "profile", "profilo non configurato")
+		}
+		var names []string
+		if allow != "" {
+			names = strings.Split(allow, ",")
+		}
+		for _, n := range append(slices.Clone(names), defaultAppearance) {
+			if _, known := cfg.Appearances[n]; n != "" && !known {
+				return fail(2, "appearance", "aspetto della firma non configurato: "+n)
+			}
+		}
+		if defaultAppearance != "" && len(names) > 0 && !slices.Contains(names, defaultAppearance) {
+			return fail(2, "appearance", "l'aspetto predefinito deve essere fra quelli consentiti")
+		}
+		p.Appearances, p.DefaultAppearance = names, defaultAppearance
+		cfg.Profiles[args[0]] = p
+		return saveConfig(path, cfg)
+	}}
+	setAppearances.Flags().StringVar(&allow, "allow", "", "aspetti consentiti separati da virgola (vuoto = tutti)")
+	setAppearances.Flags().StringVar(&defaultAppearance, "default", "", "aspetto usato quando si indica solo --rect")
+	root.AddCommand(add, importOTP, setAppearances)
+	return root
+}
+
+func (c *CLI) config() (string, Config, error) {
+	path, e := configPath(c.ConfigPath)
+	if e != nil {
+		return "", Config{}, e
+	}
+	cfg, e := loadConfig(path)
+	return path, cfg, e
+}
+
+func (c *CLI) appearanceCommand() *cobra.Command {
+	root := &cobra.Command{Use: "appearance", Short: "Aspetti della firma visibile PAdES (es. con logo)"}
+	var image string
+	add := &cobra.Command{Use: "add NAME", Args: cobra.ExactArgs(1), Short: "Aggiungi un aspetto, con o senza immagine", RunE: func(cmd *cobra.Command, args []string) error {
+		name := args[0]
+		if name == "" || strings.ContainsAny(name, ",/\\\r\n ") {
+			return fail(2, "appearance", "nome aspetto non valido")
+		}
+		path, cfg, e := c.config()
+		if e != nil {
+			return e
+		}
+		if _, ok := cfg.Appearances[name]; ok {
+			return fail(2, "appearance", "aspetto già presente")
+		}
+		preset := AppearancePreset{}
+		if image != "" {
+			if preset.Image, e = filepath.Abs(image); e != nil {
+				return e
+			}
+			if _, e = readAppearanceImage(preset.Image); e != nil {
+				return e
+			}
+		}
+		if cfg.Appearances == nil {
+			cfg.Appearances = map[string]AppearancePreset{}
+		}
+		cfg.Appearances[name] = preset
+		return saveConfig(path, cfg)
+	}}
+	add.Flags().StringVar(&image, "image", "", "immagine PNG o JPEG (massimo 1 MB)")
+	list := &cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		_, cfg, e := c.config()
+		if e != nil {
+			return e
+		}
+		return c.emit(cfg.Appearances)
+	}}
+	remove := &cobra.Command{Use: "remove NAME", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		path, cfg, e := c.config()
+		if e != nil {
+			return e
+		}
+		if _, ok := cfg.Appearances[args[0]]; !ok {
+			return fail(2, "appearance", "aspetto non configurato")
+		}
+		for _, p := range cfg.Profiles {
+			if p.DefaultAppearance == args[0] || slices.Contains(p.Appearances, args[0]) {
+				return fail(2, "appearance", "aspetto usato da un profilo: aggiornare prima profile set-appearances")
+			}
+		}
+		delete(cfg.Appearances, args[0])
+		return saveConfig(path, cfg)
+	}}
+	root.AddCommand(add, list, remove)
 	return root
 }
 func (c *CLI) privateInput(fd int, prompt string) ([]byte, error) {

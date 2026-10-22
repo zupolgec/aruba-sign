@@ -21,7 +21,8 @@ pratica reale. Le evidenze personali restano in `test-output/go-live/`, ignorata
 | Cosign CAdES | Due SignerInfo sul medesimo contenuto; conservate firma e marca precedenti |
 | Controfirma CAdES (prova storica 0.1.0) | La prova interna non rilevava un errore DER; quei campioni non sono prova di interoperabilità e vengono rifiutati da 0.1.1 |
 | PAdES + marca | Firma integra, token corrispondente; OpenSSL verifica il CMS detached sul ByteRange |
-| PAdES visibile | 22 ottobre 2026, documenti sintetici A4: senza immagine Aruba disegna nome e data UTC; con `--image` logo a sinistra e testo a destra, come l'app. Prima firma scartata localmente (filtri ASCII85 non confrontabili), seconda conservata `.unverified` per diagnosi, terza pubblicata dopo la correzione |
+| PAdES visibile | 22 ottobre 2026, documenti sintetici A4: senza immagine Aruba disegna nome e data UTC; con `--image` logo a sinistra e testo a destra, come l'app. Prima firma scartata localmente (filtri ASCII85 non confrontabili), seconda conservata `.unverified` per diagnosi, terza pubblicata dopo la correzione. Poi aspetto identico all'app: comandi di disegno uguali (logo 55×55, Lato 11, tre righe) con testo composto dalla CLI, `bScaleFont` e `bShowDateTime=false` |
+| Profili multipli | Secondo profilo 1Password in altro account: `doctor` riuscito, certificato letto senza OTP; nessuna firma eseguita con quell'identità |
 | Cosign PAdES | Due firme incrementali; entrambe verificate separatamente con OpenSSL; revisione originale conservata |
 | TSR autonomo | File non firmato marcato con TSA pubblica di test; nonce e imprint verificati; OpenSSL legge la risposta |
 | TSD autonomo | Contenitore con testo non firmato e contenitore con p7m esistente; integrità e recupero dei byte verificati |

@@ -78,6 +78,30 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 300
+          },
+          "appearances": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "aspetti della firma visibile consentiti; vuoto = tutti"
+          },
+          "default_appearance": {
+            "type": "string",
+            "description": "aspetto usato quando si indica solo --rect"
+          }
+        }
+      }
+    },
+    "appearances": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "percorso assoluto di un PNG o JPEG (massimo 1 MB)"
           }
         }
       }

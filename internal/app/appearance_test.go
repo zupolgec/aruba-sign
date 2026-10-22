@@ -46,12 +46,15 @@ func TestVisiblePAdESSendsAppearance(t *testing.T) {
 	if strings.Join(order, ",") != "SignRequestV2,Apparence,pdfprofile" {
 		t.Fatal("element order", order)
 	}
-	want := map[string]string{"imageBin": base64.StdEncoding.EncodeToString(logoBytes), "leftx": "50", "lefty": "60", "rightx": "250", "righty": "120", "page": "1", "testo": "Firmato digitalmente"}
+	want := map[string]string{"imageBin": base64.StdEncoding.EncodeToString(logoBytes), "leftx": "50", "lefty": "60", "rightx": "250", "righty": "120", "page": "1"}
+	if lines := strings.Split(ops[0].Children[1].value("testo"), "\n"); len(lines) != 3 || lines[0] != "Firmato digitalmente" || !strings.HasPrefix(lines[2], "GMT") {
+		t.Fatalf("custom first line: %q", lines)
+	}
 	var fields []string
 	for _, child := range ops[0].Children[1].Children {
 		fields = append(fields, child.XMLName.Local)
 	}
-	if strings.Join(fields, ",") != "imageBin,leftx,lefty,page,rightx,righty,testo" {
+	if strings.Join(fields, ",") != "imageBin,leftx,lefty,page,rightx,righty,testo,bScaleFont,bShowDateTime,preservePDFA" {
 		t.Fatal("appearance order", fields)
 	}
 	for k, v := range want {

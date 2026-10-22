@@ -2,18 +2,24 @@ package app
 
 import (
 	"bytes"
+	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/digitorus/pdf"
 )
 
 // Appearance places a visible PAdES signature: a rectangle in PDF points,
-// origin at the bottom left of the page, as accepted by ARSS.
+// origin at the bottom left of the page, as accepted by ARSS. At signing time
+// the text becomes three lines like the Aruba Sign app: Text (or the holder
+// name), local date and time, UTC offset.
 type Appearance struct {
 	Page  int
 	Rect  [4]int
@@ -21,8 +27,46 @@ type Appearance struct {
 	Image []byte
 }
 
-func parseAppearance(operation, format string, page int, rect, text, imagePath string) (*Appearance, error) {
-	if rect == "" && page == 0 && text == "" && imagePath == "" {
+// appearanceImage resolves the image of a named appearance (or of the
+// profile default when a visible signature is requested without a name).
+func (c *CLI) appearanceImage(name, image, rect string) (string, error) {
+	if name != "" && image != "" {
+		return "", fail(2, "appearance", "scegliere --appearance oppure --image")
+	}
+	if image != "" || name == "" && rect == "" {
+		return image, nil
+	}
+	path, e := configPath(c.ConfigPath)
+	if e != nil {
+		return "", e
+	}
+	cfg, e := loadConfig(path)
+	if e != nil {
+		return "", e
+	}
+	profileName := c.Profile
+	if profileName == "" {
+		profileName = cfg.Default
+	}
+	profile, known := cfg.Profiles[profileName]
+	if name == "" {
+		if !known || profile.DefaultAppearance == "" {
+			return "", nil
+		}
+		name = profile.DefaultAppearance
+	}
+	preset, ok := cfg.Appearances[name]
+	if !ok {
+		return "", fail(2, "appearance", "aspetto della firma non configurato; usare appearance add")
+	}
+	if known && len(profile.Appearances) > 0 && !slices.Contains(profile.Appearances, name) {
+		return "", fail(2, "appearance", "aspetto della firma non consentito per questo profilo")
+	}
+	return preset.Image, nil
+}
+
+func parseAppearance(operation, format string, page int, rect, text, imagePath, name string) (*Appearance, error) {
+	if rect == "" && page == 0 && text == "" && imagePath == "" && name == "" {
 		return nil, nil
 	}
 	if operation != "sign" && operation != "cosign" || format != "pades" {
@@ -125,6 +169,7 @@ func (a *Appearance) element() Element {
 	if a.Text != "" {
 		children = append(children, el("testo", a.Text))
 	}
+	children = append(children, el("bScaleFont", "true"), el("bShowDateTime", "false"), el("preservePDFA", "true"))
 	return el("Apparence", "", children...)
 }
 
@@ -138,4 +183,45 @@ func inheritedMediaBox(v pdf.Value) pdf.Value {
 		v = v.Key("Parent")
 	}
 	return pdf.Value{}
+}
+
+// appStyleText reproduces the Aruba Sign app text: holder name in title case,
+// local date and time, then the UTC offset on its own line. The server's own
+// date line is disabled (bShowDateTime=false).
+func appStyleText(cert *x509.Certificate, at time.Time) string {
+	return appText(holderName(cert), at)
+}
+
+func appText(first string, at time.Time) string {
+	return first + "\n" + at.Format("02.01.2006 15:04:05") + "\n" + at.Format("GMT-07:00")
+}
+
+func holderName(cert *x509.Certificate) string {
+	var given, surname string
+	for _, n := range cert.Subject.Names {
+		value, _ := n.Value.(string)
+		switch {
+		case n.Type.Equal(asn1.ObjectIdentifier{2, 5, 4, 42}):
+			given = value
+		case n.Type.Equal(asn1.ObjectIdentifier{2, 5, 4, 4}):
+			surname = value
+		}
+	}
+	name := strings.TrimSpace(given + " " + surname)
+	if given == "" || surname == "" {
+		name = cert.Subject.CommonName
+	}
+	return titleCase(name)
+}
+
+func titleCase(s string) string {
+	out := []rune(strings.ToLower(s))
+	start := true
+	for i, r := range out {
+		if start && unicode.IsLetter(r) {
+			out[i] = unicode.ToUpper(r)
+		}
+		start = r == ' ' || r == '\'' || r == '-'
+	}
+	return string(out)
 }

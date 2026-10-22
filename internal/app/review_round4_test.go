@@ -69,7 +69,7 @@ func TestDSSCompareInlineChangeDetected(t *testing.T) {
 func TestUnknownRemoteOutcomeDominatesExitCode(t *testing.T) {
 	c, f, dir := integrationCLI(t)
 	keyring.Set("aruba-sign", "test/otp", "otpauth://totp/test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&digits=8")
-	cfg := Config{1, "test", map[string]Profile{"test": {Store: "keychain", Key: "test", OTPKey: "test/otp", Endpoint: DefaultEndpoint, Domain: "firma"}}}
+	cfg := Config{SchemaVersion: 1, Default: "test", Profiles: map[string]Profile{"test": {Store: "keychain", Key: "test", OTPKey: "test/otp", Endpoint: DefaultEndpoint, Domain: "firma"}}}
 	if e := saveConfig(c.ConfigPath, cfg); e != nil {
 		t.Fatal(e)
 	}

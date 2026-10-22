@@ -34,11 +34,21 @@ type Profile struct {
 	DocumentTransfer string `json:"document_transfer,omitempty"`
 	Key              string `json:"key,omitempty"`
 	TSAURL           string `json:"tsa_url,omitempty"`
+	// Appearances lists the named visible signatures this profile may use;
+	// empty means all of them.
+	Appearances       []string `json:"appearances,omitempty"`
+	DefaultAppearance string   `json:"default_appearance,omitempty"`
+}
+
+// AppearancePreset is a named visible signature style, e.g. with a logo.
+type AppearancePreset struct {
+	Image string `json:"image,omitempty"`
 }
 type Config struct {
-	SchemaVersion int                `json:"schema_version"`
-	Default       string             `json:"default"`
-	Profiles      map[string]Profile `json:"profiles"`
+	SchemaVersion int                         `json:"schema_version"`
+	Default       string                      `json:"default"`
+	Profiles      map[string]Profile          `json:"profiles"`
+	Appearances   map[string]AppearancePreset `json:"appearances,omitempty"`
 }
 type Credentials struct {
 	User     string `json:"username"`
@@ -61,7 +71,7 @@ func loadConfig(path string) (Config, error) {
 	var c Config
 	b, e := os.ReadFile(path)
 	if os.IsNotExist(e) {
-		return Config{1, "", map[string]Profile{}}, nil
+		return Config{SchemaVersion: 1, Profiles: map[string]Profile{}}, nil
 	}
 	if e != nil {
 		return c, fail(2, "config", "configurazione non leggibile")
@@ -87,6 +97,10 @@ func strictJSON(b []byte, target any) error {
 	return nil
 }
 func saveConfig(path string, c Config) error {
+	// Write through a symlinked configuration instead of replacing the link.
+	if resolved, e := filepath.EvalSymlinks(path); e == nil {
+		path = resolved
+	}
 	b, e := json.MarshalIndent(c, "", "  ")
 	if e != nil {
 		return e

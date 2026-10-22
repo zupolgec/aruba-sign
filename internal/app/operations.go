@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -17,7 +18,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 	var all, dry, keepGoing bool
 	var otpFD, page int
 	var manualOTP bool
-	var rect, text, imagePath string
+	var rect, text, imagePath, appearanceName string
 	var keepUnverified bool
 	cmd := &cobra.Command{Use: operation + " FILE...", Args: cobra.MinimumNArgs(1), Short: "Esegui " + operation + " su file espliciti senza modificare gli originali", RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) > 64 {
@@ -59,7 +60,11 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		if tsaName != "" && (operation == "sign" || operation == "cosign") {
 			return fail(8, "tsa", "--tsa non supportato per sign/cosign: usare timestamp separatamente")
 		}
-		appearance, e := parseAppearance(operation, format, page, rect, text, imagePath)
+		resolvedImage, e := c.appearanceImage(appearanceName, imagePath, rect)
+		if e != nil {
+			return e
+		}
+		appearance, e := parseAppearance(operation, format, page, rect, text, resolvedImage, appearanceName)
 		if e != nil {
 			return e
 		}
@@ -265,7 +270,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 			if e == nil {
 				switch operation {
 				case "sign", "cosign":
-					output, e = client.Sign(ctx, in.Data, creds, cert.ID, otp, session, format, operation == "cosign", appearance)
+					output, e = client.Sign(ctx, in.Data, creds, cert.ID, otp, session, format, operation == "cosign", withAppText(appearance, cert.Cert))
 				case "countersign":
 					var mark TokenMaker
 					if tsa != nil {
@@ -422,8 +427,9 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 	if operation == "sign" || operation == "cosign" {
 		f.IntVar(&page, "page", 0, "pagina della firma visibile PAdES (default 1)")
 		f.StringVar(&rect, "rect", "", "firma visibile PAdES: x1,y1,x2,y2 in punti, origine in basso a sinistra")
-		f.StringVar(&text, "text", "", "testo della firma visibile PAdES")
+		f.StringVar(&text, "text", "", "testo al posto del nome nella firma visibile PAdES")
 		f.StringVar(&imagePath, "image", "", "immagine PNG o JPEG della firma visibile PAdES")
+		f.StringVar(&appearanceName, "appearance", "", "aspetto della firma visibile configurato (default del profilo)")
 	}
 	f.BoolVar(&keepUnverified, "keep-unverified", false, "conserva un risultato fallito come .unverified, sempre con esito di errore")
 	return cmd
@@ -565,4 +571,18 @@ func newSignaturesUseCertificate(ctx context.Context, input []byte, result Verif
 		return true
 	}
 	return walk(result.Signatures) && found
+}
+
+// withAppText composes the visible text at signing time, per file.
+func withAppText(a *Appearance, cert *x509.Certificate) *Appearance {
+	if a == nil || cert == nil {
+		return a
+	}
+	filled := *a
+	first := a.Text
+	if first == "" {
+		first = holderName(cert)
+	}
+	filled.Text = appText(first, time.Now())
+	return &filled
 }

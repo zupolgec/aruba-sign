@@ -60,7 +60,8 @@ La presenza di un token non dimostra da sola né fiducia nella TSA né validità
 
 - CAdES attached `.p7m` per qualunque contenuto binario; nessuna conversione del file.
 - PAdES per PDF: firma invisibile come default; firma visibile con `--rect`, `--page`,
-  `--text` e `--image` (provata live su documenti sintetici).
+  `--text`, `--image` e aspetti con nome per profilo (`--appearance`), resa identica
+  all'app Aruba Sign (provata live su documenti sintetici).
 - Una invocazione accetta più file; un formato esplicito per batch. `pades` rifiuta
   input non PDF prima di acquisire OTP. Nessuna conversione automatica DOCX/PDF.
 - Profilo obiettivo B-B o B-T. I nomi Aruba BES/BASIC/LTV non sono automaticamente

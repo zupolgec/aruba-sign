@@ -59,18 +59,34 @@ se la risposta contiene certificati diversi serve una selezione esplicita.
 ## Firma visibile nel PDF
 
 ```sh
-./aruba-sign sign --format pades --page 4 --rect 225,448,405,503 --image logo.png documento.pdf
+./aruba-sign sign --format pades --page 4 --rect 225,448,405,503 documento.pdf
+./aruba-sign sign --format pades --page 4 --rect 225,448,405,503 --appearance semplice documento.pdf
 ```
 
 Senza `--rect` la firma PAdES è invisibile. `--rect x1,y1,x2,y2` indica il
 riquadro in punti PDF (1 punto = 1/72 di pollice; A4 = 595×842), con origine
 nell'angolo in basso a sinistra della pagina. `--page` vale 1 se omesso. Vale per
-`sign` e `cosign`. Pagina, riquadro e immagine sono controllati prima di chiedere
-credenziali, anche nel dry-run; non si tiene conto di eventuali pagine ruotate.
+`sign` e `cosign`. Pagina, riquadro, aspetto e immagine sono controllati prima di
+chiedere credenziali, anche nel dry-run; non si tiene conto di pagine ruotate.
 
-Il riquadro lo disegna Aruba. Senza opzioni scrive nome del firmatario e data/ora
-UTC. `--image` (PNG o JPEG, massimo 1 MB) aggiunge un'immagine a sinistra, con nome
-e data a destra, come nell'app Aruba Sign. `--text` sostituisce il testo predefinito.
+Il riquadro è identico a quello dell'app Aruba Sign: eventuale immagine a sinistra,
+a destra tre righe con nome del titolare (maiuscole e minuscole), data e ora locali
+e fuso orario (`GMT+02:00`), con carattere adattato al riquadro. `--text` sostituisce
+solo la riga del nome. `--image` usa un'immagine qualsiasi (PNG o JPEG, massimo 1 MB).
+
+### Aspetti con nome
+
+```sh
+./aruba-sign appearance add way --image /percorso/logo-way.png
+./aruba-sign appearance add semplice
+./aruba-sign appearance list
+./aruba-sign profile set-appearances personale --allow way,semplice --default way
+```
+
+Ogni profilo può limitare gli aspetti utilizzabili (`--allow`, vuoto = tutti) e
+sceglierne uno predefinito, usato quando si indica solo `--rect`. `--appearance`
+ne sceglie un altro fra quelli consentiti. La configurazione salva il percorso
+dell'immagine, non l'immagine: se il file si sposta, l'aspetto va aggiornato.
 
 ## Firma aggiuntiva, controfirma, verifica
 
