@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -226,6 +227,9 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 			cert, e = client.Certificate(ctx, creds, p.Certificate)
 			if e != nil {
 				return e
+			}
+			if w := clockSkewWarning(client); w != "" {
+				report.Warnings = append(report.Warnings, w)
 			}
 			if !time.Now().Before(cert.Cert.NotAfter) || time.Now().Before(cert.Cert.NotBefore) {
 				return fail(3, "certificate", "certificato non utilizzabile alla data corrente")
@@ -585,4 +589,18 @@ func withAppText(a *Appearance, cert *x509.Certificate) *Appearance {
 	}
 	filled.Text = appText(first, time.Now())
 	return &filled
+}
+
+// maxClockSkew is the drift beyond which the visible time, signingTime and OTP become unreliable.
+const maxClockSkew = time.Minute
+
+func clockSkewWarning(s *SOAPClient) string {
+	if !s.ClockSkewKnown || s.ClockSkew.Abs() <= maxClockSkew {
+		return ""
+	}
+	dir := "avanti"
+	if s.ClockSkew < 0 {
+		dir = "indietro"
+	}
+	return fmt.Sprintf("clock_skew: l'orologio locale è %s di %s rispetto al server Aruba; ora visibile, signingTime e OTP potrebbero essere errati", dir, s.ClockSkew.Abs())
 }

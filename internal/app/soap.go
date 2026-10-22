@@ -49,6 +49,9 @@ func ident(tag string, c Credentials, otp string) Element {
 type SOAPClient struct {
 	Endpoint string
 	HTTP     *http.Client
+	// ClockSkew is local time minus the Aruba server Date header, from the last response that carried one.
+	ClockSkew      time.Duration
+	ClockSkewKnown bool
 }
 
 func NewSOAP(endpoint string) (*SOAPClient, error) {
@@ -66,7 +69,7 @@ func NewSOAP(endpoint string) (*SOAPClient, error) {
 	if u.EscapedPath() != "/ArubaSignService/ArubaSignService" {
 		return nil, fail(2, "endpoint", "percorso del servizio ARSS non valido")
 	}
-	return &SOAPClient{endpoint, &http.Client{Timeout: 75 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &SOAPClient{Endpoint: endpoint, HTTP: &http.Client{Timeout: 75 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 func (s *SOAPClient) Call(ctx context.Context, operation string, children ...Element) (Element, error) {
 	op := el(operation, "", children...)
@@ -83,11 +86,17 @@ func (s *SOAPClient) Call(ctx context.Context, operation string, children ...Ele
 	}
 	req.Header.Set("Content-Type", "text/xml; charset=utf-8")
 	req.Header.Set("SOAPAction", `""`)
+	sent := time.Now()
 	resp, err := s.HTTP.Do(req)
 	if err != nil {
 		return Element{}, fail(4, "remote_outcome_unknown", "esito remoto sconosciuto: richiesta non ripetuta")
 	}
 	defer resp.Body.Close()
+	if server, e := http.ParseTime(resp.Header.Get("Date")); e == nil {
+		// The Date header has one-second resolution; compare it with the midpoint of the round trip.
+		s.ClockSkew = sent.Add(time.Since(sent) / 2).Sub(server).Truncate(time.Second)
+		s.ClockSkewKnown = true
+	}
 	if resp.StatusCode != 200 {
 		return Element{}, fail(4, "remote_http", "servizio Aruba: errore HTTP; richiesta non ripetuta")
 	}

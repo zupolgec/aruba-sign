@@ -53,6 +53,7 @@ type Report struct {
 	Backend       string       `json:"backend,omitempty"`
 	EvaluatedAt   time.Time    `json:"evaluated_at"`
 	TimestampMode string       `json:"timestamp_mode,omitempty"`
+	Warnings      []string     `json:"warnings,omitempty"`
 	Results       []FileResult `json:"results"`
 }
 
@@ -473,6 +474,9 @@ func (c *CLI) printReport(r Report) error {
 	if c.JSON {
 		return c.emit(r)
 	}
+	for _, w := range r.Warnings {
+		fmt.Fprintln(c.Out, "attenzione: "+w)
+	}
 	for _, f := range r.Results {
 		fmt.Fprintf(c.Out, "%s: %s", f.Input, f.Outcome)
 		if f.Output != "" {
@@ -517,7 +521,14 @@ func (c *CLI) doctorCommand() *cobra.Command {
 		if e != nil {
 			return e
 		}
-		return c.emit(map[string]any{"schema_version": 1, "backend": "arss-soap", "certificate_id": cert.ID, "certificate_sha256": fingerprint(cert.Cert.Raw), "not_after": cert.Cert.NotAfter, "otp_generated": false, "tsa_configured": p.TSAURL != "", "document_transfer": "full"})
+		out := map[string]any{"schema_version": 1, "backend": "arss-soap", "certificate_id": cert.ID, "certificate_sha256": fingerprint(cert.Cert.Raw), "not_after": cert.Cert.NotAfter, "otp_generated": false, "tsa_configured": p.TSAURL != "", "document_transfer": "full"}
+		if client.ClockSkewKnown {
+			out["clock_skew_seconds"] = int(client.ClockSkew.Seconds())
+		}
+		if w := clockSkewWarning(client); w != "" {
+			out["warnings"] = []string{w}
+		}
+		return c.emit(out)
 	}}
 }
 func (c *CLI) capabilitiesCommand() *cobra.Command {

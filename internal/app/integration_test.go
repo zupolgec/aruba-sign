@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/digitorus/pdf"
 	pdfsign "github.com/digitorus/pdfsign/sign"
@@ -27,6 +28,7 @@ type fakeAruba struct {
 	tsa               TSAClient
 	calls             map[string]int
 	signCalls, failAt int
+	serverOffset      time.Duration
 }
 
 func (f *fakeAruba) client() *SOAPClient {
@@ -111,7 +113,11 @@ func (f *fakeAruba) roundtrip(req *http.Request) (*http.Response, error) {
 		result = el("return", "", el("binaryoutput", base64.StdEncoding.EncodeToString(output)), el("status", "OK"))
 	}
 	response, _ := xml.Marshal(el("Envelope", "", el("Body", "", el(op.XMLName.Local+"Response", "", result))))
-	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(response)), Header: http.Header{}}, nil
+	h := http.Header{}
+	if f.serverOffset != 0 {
+		h.Set("Date", time.Now().Add(f.serverOffset).UTC().Format(http.TimeFormat))
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(response)), Header: h}, nil
 }
 func integrationCLI(t *testing.T) (*CLI, *fakeAruba, string) {
 	t.Helper()

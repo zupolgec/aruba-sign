@@ -86,7 +86,12 @@ solo la riga del nome. `--image` usa un'immagine qualsiasi (PNG o JPEG, massimo 
 Ogni profilo può limitare gli aspetti utilizzabili (`--allow`, vuoto = tutti) e
 sceglierne uno predefinito, usato quando si indica solo `--rect`. Con un elenco
 non sono ammessi `--image` liberi; senza predefinito serve `--appearance`.
-`set-appearances` modifica solo le opzioni indicate. `--appearance`
+`set-appearances` modifica solo le opzioni indicate.
+
+L'ora nel riquadro e il `signingTime` vengono dall'orologio del Mac, come nell'app.
+Prima di generare l'OTP l'orologio è confrontato con il server Aruba: oltre un
+minuto di scarto il report riporta l'avviso `clock_skew` (`doctor` mostra sempre
+`clock_skew_seconds`). `--appearance`
 ne sceglie un altro fra quelli consentiti. La configurazione salva il percorso
 dell'immagine, non l'immagine: se il file si sposta, l'aspetto va aggiornato.
 

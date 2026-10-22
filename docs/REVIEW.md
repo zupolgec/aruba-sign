@@ -74,7 +74,8 @@ del parser a zero.
 | P3 `set-appearances` | Modifica soltanto le opzioni indicate |
 | P3 collegamento rotto | Il salvataggio rifiuta un collegamento alla configurazione non risolvibile |
 | P3 memoria predictor PNG | Riga limitata a 4 MB |
-| P3 aperti | Nessun lock sulle modifiche concorrenti della configurazione; ora visibile presa dall'orologio locale; il dry-run non mostra il testo composto |
+| P3 ora visibile dall'orologio locale | Resta locale come nell'app, ma oltre 1 minuto di scarto dall'header `Date` di Aruba compare l'avviso `clock_skew` |
+| P3 aperti | Nessun lock sulle modifiche concorrenti della configurazione; il dry-run non mostra il testo composto |
 
 ## Artefatti precedenti
 
