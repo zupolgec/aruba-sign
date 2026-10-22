@@ -1,0 +1,26 @@
+# Local hardening of digitorus/pdf v0.1.2
+
+Source copied from the pinned module, with its BSD license retained.
+The import path/API stays unchanged for pdfsign. Local changes:
+
+- lex.go: cap readObject recursion at 128 and objects per parsing buffer at 100,000.
+  This also covers dictionaries/arrays read from compressed object streams.
+- lex.go: cap consumed parsing bytes per buffer at 64 MB.
+- read.go: cap xref tables/streams at 1,000,000 entries and field widths at 8;
+- read.go: cap indirect reference resolution and object stream Extends chains at 64;
+  cap objects declared in an object stream at 100,000.
+- read.go: decode each object stream once per Reader and index its offsets;
+  total decoded object stream data capped at 64 MB per document. Resolved objects
+  are cached; cyclic object dependencies are rejected.
+- lex.go/read.go: document-wide budgets shared by every buffer of a Reader,
+  scaled with the file size: 128 MB + 2×size consumed bytes, 1,000,000 + 4×size
+  objects, 4,000,000 + 4×size resolve calls. Only valid value types are cached.
+- read.go: an object stream header may end exactly at First.
+- read.go: added `Value.KeyIsRef` and `Value.IndexIsRef` (new API, used by the
+  revision comparison to memoize only indirect objects).
+
+The library uses panic for parsing errors; callers must recover at their public
+PDF boundaries. These limits turn the reviewed stack-overflow case into a normal
+unsupported/malformed input error. This patch is not a general memory sandbox.
+Track these changes when updating upstream. Upstream version and module checksums
+remain recorded in go.sum; the build uses the local replacement shown in go.mod.

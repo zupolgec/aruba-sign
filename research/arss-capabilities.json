@@ -1,0 +1,2159 @@
+{
+  "source": "https://arss.arubapec.it/ArubaSignService/ArubaSignService?wsdl",
+  "snapshot_sha256": "275bd8898d545c306810b8fbead16962bab47e301f12a052b691acac38b33892",
+  "operations": [
+    "retriveCredential",
+    "sendCredential",
+    "listCertAuth",
+    "pdfsignatureV2_multiple",
+    "getVersion",
+    "listprocess",
+    "xmlsignature_multiple",
+    "encryptedEnvelope",
+    "pkcs7signhash",
+    "pkcs7sign",
+    "pkcs7signV2_multiple",
+    "auth_methods",
+    "sendCredentialAuth",
+    "updateSignature",
+    "closesession",
+    "listCert",
+    "jwsSignature_multiple",
+    "addpkcs7sign",
+    "pkcs7signV2",
+    "pdfsignature",
+    "ping",
+    "tsd",
+    "m7m",
+    "credentials_query",
+    "pkcs7signhash_multiple",
+    "xmlsignature",
+    "signhash",
+    "pdfsignatureV2",
+    "pdfsignatureDTS",
+    "verifyOtp",
+    "jwsSignature",
+    "verify",
+    "test_otp",
+    "tsr",
+    "change_password",
+    "opensession"
+  ],
+  "types": {
+    "retriveCredential": [
+      {
+        "name": "identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "type",
+        "type": "tns:credentialsType",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "auth": [
+      {
+        "name": "delegated_domain",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "delegated_password",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "delegated_user",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "ext_auth_blobvalue",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "ext_auth_value",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "ext_authtype",
+        "type": "tns:credentialsType",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "otpPwd",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "typeHSM",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "typeOtpAuth",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "user",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "userPWD",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "retriveCredentialResponse": [
+      {
+        "name": "return",
+        "type": "tns:retriveCredentialReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "retriveCredentialReturn": [
+      {
+        "name": "blob",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "return_code",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "textvalue",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "sendCredential": [
+      {
+        "name": "Identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "type",
+        "type": "tns:credentialsType",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "sendCredentialResponse": [
+      {
+        "name": "return",
+        "type": "tns:arssReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "arssReturn": [
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "return_code",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "listCertAuth": [
+      {
+        "name": "Identity",
+        "type": "tns:applicationAuth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "domain",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "username",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "applicationAuth": [
+      {
+        "name": "applicationpassword",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "applicationuser",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "listCertAuthResponse": [
+      {
+        "name": "return",
+        "type": "tns:userCertListAuth",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "userCertListAuth": [
+      {
+        "name": "certs",
+        "type": "tns:cert",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "cert": [
+      {
+        "name": "id",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "value",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pdfsignatureV2_multiple": [
+      {
+        "name": "identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "SignRequestV2",
+        "type": "tns:signRequestV2",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "Apparence",
+        "type": "tns:pdfSignApparence",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "fieldName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "pdfprofile",
+        "type": "tns:pdfProfile",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "dict_signed_attributes",
+        "type": "tns:dictionarySignedAttributes",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "signRequestV2": [
+      {
+        "name": "binaryinput",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "certID",
+        "type": "xs:string",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "dstName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "identity",
+        "type": "tns:auth",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "notify_id",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "notifymail",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "profile",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "requiredmark",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "session_id",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "signingTime",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "srcName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "stream",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "transport",
+        "type": "tns:typeTransport",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "tsa_identity",
+        "type": "tns:tsaAuth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "signatureLevel",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "tsaAuth": [
+      {
+        "name": "password",
+        "type": "xs:string",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "user",
+        "type": "xs:string",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "tsaurl",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pdfSignApparence": [
+      {
+        "name": "image",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "imageBin",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "imageOnly",
+        "type": "xs:boolean",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "leftx",
+        "type": "xs:int",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "lefty",
+        "type": "xs:int",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "location",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "page",
+        "type": "xs:int",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "reason",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "rightx",
+        "type": "xs:int",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "righty",
+        "type": "xs:int",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "testo",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "bScaleFont",
+        "type": "xs:boolean",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "bShowDateTime",
+        "type": "xs:boolean",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "pageToSign",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "resizeMode",
+        "type": "xs:int",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "preservePDFA",
+        "type": "xs:boolean",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "dictionarySignedAttributes": [
+      {
+        "name": "t",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pdfsignatureV2_multipleResponse": [
+      {
+        "name": "return",
+        "type": "tns:signReturnV2Multiple",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "signReturnV2Multiple": [
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "return_code",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "return_signs",
+        "type": "tns:signReturnV2",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "signReturnV2": [
+      {
+        "name": "binaryoutput",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "dstPath",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "return_code",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "stream",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "getVersion": [],
+    "getVersionResponse": [
+      {
+        "name": "return",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "listprocess": [
+      {
+        "name": "Identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "listprocessResponse": [
+      {
+        "name": "return",
+        "type": "xs:string",
+        "optional": true,
+        "many": true
+      }
+    ],
+    "xmlsignature_multiple": [
+      {
+        "name": "identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "SignRequestV2",
+        "type": "tns:signRequestV2",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "parameter",
+        "type": "tns:xmlSignatureParameter",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "xmlSignatureParameter": [
+      {
+        "name": "canonicalizedType",
+        "type": "tns:canonicalizedType",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "transforms",
+        "type": "tns:transform",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "type",
+        "type": "tns:xmlSignatureType",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "signatureProfile",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "transform": [
+      {
+        "name": "type",
+        "type": "tns:transformType",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "value",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "xmlsignature_multipleResponse": [
+      {
+        "name": "return",
+        "type": "tns:signReturnV2Multiple",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "encryptedEnvelope": [
+      {
+        "name": "identity",
+        "type": "tns:encryptedEnvelopReq",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "encryptedEnvelopReq": [
+      {
+        "name": "user",
+        "type": "xs:string",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "password",
+        "type": "xs:string",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "transport",
+        "type": "tns:typeTransport",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "binaryinput",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "srcName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "dstName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "notifymail",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "notify_id",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "stream",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "recipients",
+        "type": "xs:base64Binary",
+        "optional": false,
+        "many": true
+      },
+      {
+        "name": "algorithm",
+        "type": "tns:encryptionAlgorithm",
+        "optional": false,
+        "many": false
+      }
+    ],
+    "encryptedEnvelopeResponse": [
+      {
+        "name": "return",
+        "type": "tns:encryptedEnvelopReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "encryptedEnvelopReturn": [
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "return_code",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "binaryoutput",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "dstPath",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "stream",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pkcs7signhash": [
+      {
+        "name": "SignRequestV2",
+        "type": "tns:signRequestV2",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "countersignature",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "excludeSigningTime",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "maxSignatureLevel",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pkcs7signhashResponse": [
+      {
+        "name": "return",
+        "type": "tns:signReturnV2",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pkcs7sign": [
+      {
+        "name": "SignRequest",
+        "type": "tns:signRequest",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "signRequest": [
+      {
+        "name": "bynaryinput",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "certID",
+        "type": "xs:string",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "dstNmae",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "identity",
+        "type": "tns:auth",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "notity_id",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "notitymail",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "srcName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "transport",
+        "type": "tns:typeTransport",
+        "optional": false,
+        "many": false
+      }
+    ],
+    "pkcs7signResponse": [
+      {
+        "name": "return",
+        "type": "tns:signReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "signReturn": [
+      {
+        "name": "bynaryoutput",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "dstPath",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "return_code",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pkcs7signV2_multiple": [
+      {
+        "name": "identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "SignRequestV2",
+        "type": "tns:signRequestV2",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "detached",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      }
+    ],
+    "pkcs7signV2_multipleResponse": [
+      {
+        "name": "return",
+        "type": "tns:signReturnV2Multiple",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "auth_methods": [
+      {
+        "name": "identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "auth_methodsResponse": [
+      {
+        "name": "return",
+        "type": "tns:authMethodsReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "authMethodsReturn": [
+      {
+        "name": "methods",
+        "type": "xs:string",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "return_code",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "sendCredentialAuth": [
+      {
+        "name": "identity",
+        "type": "tns:applicationAuth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "type",
+        "type": "tns:credentialsType",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "domain",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "username",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "sendCredentialAuthResponse": [
+      {
+        "name": "return",
+        "type": "tns:arssReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "updateSignature": [
+      {
+        "name": "UpdateSignatureRequest",
+        "type": "tns:UpdateSignatureRequest",
+        "optional": false,
+        "many": false
+      }
+    ],
+    "UpdateSignatureRequest": [
+      {
+        "name": "transport",
+        "type": "tns:typeTransport",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "binaryinput",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "originalDataBinaryinput",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "stream",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "originalDataStream",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "srcName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "originalDataSrcName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "dstName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "signatureType",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "signatureLevel",
+        "type": "xs:string",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "signaturePath",
+        "type": "xs:string",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "returnder",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "tsa_identity",
+        "type": "tns:tsaAuth",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "updateSignatureResponse": [
+      {
+        "name": "return",
+        "type": "tns:signReturnV2",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "closesession": [
+      {
+        "name": "Identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "sessionid",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "closesessionResponse": [
+      {
+        "name": "return",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "listCert": [
+      {
+        "name": "Identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "listCertResponse": [
+      {
+        "name": "return",
+        "type": "tns:userCertList",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "userCertList": [
+      {
+        "name": "app1",
+        "type": "tns:cert",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "app2",
+        "type": "tns:cert",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "jwsSignature_multiple": [
+      {
+        "name": "identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "SignRequestV2",
+        "type": "tns:signRequestV2",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "parameter",
+        "type": "tns:jwsSignatureParameter",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "detached",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      }
+    ],
+    "jwsSignatureParameter": [
+      {
+        "name": "audience",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "base64UrlEncodedPayload",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "jwsSerializationType",
+        "type": "tns:jwsSerializationType",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "jwtId",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "signatureProfile",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "jwsSignature_multipleResponse": [
+      {
+        "name": "return",
+        "type": "tns:signReturnV2Multiple",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "addpkcs7sign": [
+      {
+        "name": "SignRequestV2",
+        "type": "tns:signRequestV2",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "detached",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      }
+    ],
+    "addpkcs7signResponse": [
+      {
+        "name": "return",
+        "type": "tns:signReturnV2",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pkcs7signV2": [
+      {
+        "name": "SignRequestV2",
+        "type": "tns:signRequestV2",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "detached",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "returnder",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      }
+    ],
+    "pkcs7signV2Response": [
+      {
+        "name": "return",
+        "type": "tns:signReturnV2",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pdfsignature": [
+      {
+        "name": "SignRequest",
+        "type": "tns:signRequest",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "Apparence",
+        "type": "tns:pdfSignApparence",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pdfsignatureResponse": [
+      {
+        "name": "return",
+        "type": "tns:signReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "ping": [],
+    "pingResponse": [
+      {
+        "name": "return",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "tsd": [
+      {
+        "name": "MarkRequest",
+        "type": "tns:MarkRequest",
+        "optional": false,
+        "many": false
+      }
+    ],
+    "MarkRequest": [
+      {
+        "name": "user",
+        "type": "xs:string",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "password",
+        "type": "xs:string",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "url",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "transport",
+        "type": "tns:typeTransport",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "binaryinput",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "srcName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "dstName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "notifymail",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "notify_id",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "stream",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "tsdResponse": [
+      {
+        "name": "return",
+        "type": "tns:markReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "markReturn": [
+      {
+        "name": "binaryoutput",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "dstPath",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "return_code",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "stream",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "m7m": [
+      {
+        "name": "MarkRequest",
+        "type": "tns:MarkRequest",
+        "optional": false,
+        "many": false
+      }
+    ],
+    "m7mResponse": [
+      {
+        "name": "return",
+        "type": "tns:markReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "credentials_query": [
+      {
+        "name": "credential_query",
+        "type": "tns:credentialListQuery",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "credentialListQuery": [
+      {
+        "name": "appidentity",
+        "type": "tns:applicationAuth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "constraints",
+        "type": "tns:queryConstraint",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "domain",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "queryConstraint": [
+      {
+        "name": "field",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "value",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "credentials_queryResponse": [
+      {
+        "name": "return",
+        "type": "tns:credentialListReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "credentialListReturn": [],
+    "gwReturn": [
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "return_code",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "credentialInfo": [
+      {
+        "name": "certs",
+        "type": "tns:certificato",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "userid",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "certificato": [
+      {
+        "name": "content",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "id",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pkcs7signhash_multiple": [
+      {
+        "name": "identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "SignRequestV2",
+        "type": "tns:signRequestV2",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "countersignature",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      }
+    ],
+    "pkcs7signhash_multipleResponse": [
+      {
+        "name": "return",
+        "type": "tns:signReturnV2Multiple",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "xmlsignature": [
+      {
+        "name": "SignRequestV2",
+        "type": "tns:signRequestV2",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "parameter",
+        "type": "tns:xmlSignatureParameter",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "xmlsignatureResponse": [
+      {
+        "name": "return",
+        "type": "tns:signReturnV2",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "signhash": [
+      {
+        "name": "SignHashRequest",
+        "type": "tns:signHashRequest",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "signHashRequest": [
+      {
+        "name": "certID",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "hash",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "hashtype",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "requirecert",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "session_id",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "signhashResponse": [
+      {
+        "name": "return",
+        "type": "tns:signHashReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "signHashReturn": [
+      {
+        "name": "cert",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "certID",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "return_code",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "signature",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pdfsignatureV2": [
+      {
+        "name": "SignRequestV2",
+        "type": "tns:signRequestV2",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "Apparence",
+        "type": "tns:pdfSignApparence",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "fieldName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "pdfprofile",
+        "type": "tns:pdfProfile",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "password",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "dict_signed_attributes",
+        "type": "tns:dictionarySignedAttributes",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pdfsignatureV2Response": [
+      {
+        "name": "return",
+        "type": "tns:signReturnV2",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pdfsignatureDTS": [
+      {
+        "name": "MarkRequest",
+        "type": "tns:MarkRequest",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "password",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "pdfsignatureDTSResponse": [
+      {
+        "name": "return",
+        "type": "tns:markReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "verifyOtp": [
+      {
+        "name": "Identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "verifyOtpResponse": [
+      {
+        "name": "return",
+        "type": "tns:arssReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "jwsSignature": [
+      {
+        "name": "SignRequestV2",
+        "type": "tns:signRequestV2",
+        "optional": false,
+        "many": false
+      },
+      {
+        "name": "parameter",
+        "type": "tns:jwsSignatureParameter",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "detached",
+        "type": "xs:boolean",
+        "optional": false,
+        "many": false
+      }
+    ],
+    "jwsSignatureResponse": [
+      {
+        "name": "return",
+        "type": "tns:signReturnV2",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "verify": [
+      {
+        "name": "request",
+        "type": "tns:verifyRequest",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "verifyRequest": [
+      {
+        "name": "binaryinput",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "dstName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "notity_id",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "notitymail",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "srcName",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "stream",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "transport",
+        "type": "tns:typeTransport",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "type",
+        "type": "tns:documentType",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "verdate",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "verifyResponse": [
+      {
+        "name": "return",
+        "type": "tns:verifyReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "verifyReturn": [
+      {
+        "name": "binaryoutput",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "dstPath",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "result",
+        "type": "tns:verifySignatures",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "stream",
+        "type": "xs:base64Binary",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "verifySignatures": [
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "mark",
+        "type": "tns:mark",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "signer",
+        "type": "tns:signer",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "mark": [
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "signername",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "status",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "signer": [
+      {
+        "name": "countersigners",
+        "type": "tns:signer",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "description",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "marks",
+        "type": "tns:mark",
+        "optional": true,
+        "many": true
+      },
+      {
+        "name": "result",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "serialnumber",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "signername",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "test_otp": [
+      {
+        "name": "test_credential",
+        "type": "tns:testCredential",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "testCredential": [
+      {
+        "name": "appidentity",
+        "type": "tns:applicationAuth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "domain",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "dummy_otp",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "user",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "test_otpResponse": [
+      {
+        "name": "return",
+        "type": "tns:gwReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "tsr": [
+      {
+        "name": "MarkRequest",
+        "type": "tns:MarkRequest",
+        "optional": false,
+        "many": false
+      }
+    ],
+    "tsrResponse": [
+      {
+        "name": "return",
+        "type": "tns:markReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "change_password": [
+      {
+        "name": "identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      },
+      {
+        "name": "newPassword",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "change_passwordResponse": [
+      {
+        "name": "return",
+        "type": "tns:gwReturn",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "opensession": [
+      {
+        "name": "Identity",
+        "type": "tns:auth",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "opensessionResponse": [
+      {
+        "name": "return",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ],
+    "TypeOfTransportNotImplemented": [
+      {
+        "name": "message",
+        "type": "xs:string",
+        "optional": true,
+        "many": false
+      }
+    ]
+  }
+}

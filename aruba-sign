@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+task_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ ! -x "$task_dir/bin/aruba-sign" ]; then
+  printf '%s\n' 'Eseguibile Go assente. Dalla cartella del progetto: go build -o bin/aruba-sign ./cmd/aruba-sign' >&2
+  exit 2
+fi
+if [ -f "$task_dir/profiles.local.json" ]; then
+  exec "$task_dir/bin/aruba-sign" --config "$task_dir/profiles.local.json" "$@"
+fi
+exec "$task_dir/bin/aruba-sign" "$@"

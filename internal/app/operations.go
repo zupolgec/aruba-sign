@@ -1,0 +1,546 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+func (c *CLI) operationCommand(operation string) *cobra.Command {
+	var format, mode, target, tsaName, sessionMode, manifest string
+	var all, dry, keepGoing bool
+	var otpFD int
+	var manualOTP bool
+	var keepUnverified bool
+	cmd := &cobra.Command{Use: operation + " FILE...", Args: cobra.MinimumNArgs(1), Short: "Esegui " + operation + " su file espliciti senza modificare gli originali", RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) > 64 {
+			return fail(2, "batch", "massimo 64 file per batch")
+		}
+		if mode != "auto" && mode != "required" && mode != "off" {
+			return fail(2, "timestamp_mode", "usare auto, required oppure off")
+		}
+		if operation != "timestamp" && format != "cades" && format != "pades" {
+			return fail(2, "format", "usare cades oppure pades")
+		}
+		if operation == "timestamp" && format != "cades" && format != "pades" && format != "tsr" && format != "tsd" {
+			return fail(2, "format", "formato timestamp non valido")
+		}
+		if operation == "countersign" && format != "cades" {
+			return fail(8, "pades_counter", "per PDF usare cosign; controfirma PAdES non supportata")
+		}
+		if all && target != "" {
+			return fail(2, "target", "scegliere --signature oppure --all-signatures")
+		}
+		if all {
+			target = "all"
+		}
+		if (operation == "countersign" || operation == "timestamp" && format == "cades") && target == "" {
+			return fail(2, "target", "specificare --signature oppure --all-signatures")
+		}
+		if mode == "off" && operation != "timestamp" {
+			return fail(8, "timestamp_off", "il provider non garantisce assenza di marca; modalità off non supportata")
+		}
+		if sessionMode != "auto" && sessionMode != "per-file" {
+			return fail(2, "session", "usare auto oppure per-file")
+		}
+		if otpFD >= 0 && manualOTP {
+			return fail(2, "otp", "scegliere --manual-otp oppure --otp-fd")
+		}
+		if otpFD >= 0 && sessionMode == "per-file" && len(args) > 1 {
+			return fail(2, "otp_fd", "--otp-fd contiene un solo codice: usare session auto o OTP manuali per file")
+		}
+		if tsaName != "" && (operation == "sign" || operation == "cosign") {
+			return fail(8, "tsa", "--tsa non supportato per sign/cosign: usare timestamp separatamente")
+		}
+		inputs, e := prepare(args, c.OutputDir, operation, format)
+		if e != nil {
+			return e
+		}
+		if manifest != "" {
+			manifest, e = filepath.Abs(manifest)
+			if e != nil {
+				return e
+			}
+			for _, v := range inputs {
+				if manifest == v.Output || manifest == v.Path {
+					return fail(2, "manifest", "manifest in collisione con documenti")
+				}
+			}
+			if e := preflightDestination(manifest); e != nil {
+				return e
+			}
+			if _, statErr := os.Lstat(manifest); !os.IsNotExist(statErr) {
+				return fail(2, "manifest", "manifest già presente")
+			}
+		}
+		ctx := cmd.Context()
+		opts := VerifyOptions{Policy: "integrity", Offline: true}
+		for _, in := range inputs {
+			if operation == "timestamp" && format == "pades" {
+				r, e := Verify(ctx, in.Data, opts)
+				if e != nil {
+					return e
+				}
+				if r.Outcome != "unsigned" && !verifySucceeded(r) {
+					return fail(5, "preflight", "PDF esistente non supera la verifica d'integrità")
+				}
+			}
+			if (operation == "countersign" || operation == "timestamp" && format == "cades") && target != "all" {
+				if e := uniqueSignatureTarget(ctx, in.Data, target); e != nil {
+					return e
+				}
+			}
+			if operation == "cosign" || operation == "countersign" || operation == "timestamp" && format == "cades" {
+				r, e := Verify(ctx, in.Data, opts)
+				if e != nil {
+					return e
+				}
+				if !verifySucceeded(r) || r.Outcome == "unsigned" {
+					return fail(5, "preflight", "input firmato non valido o analisi revisioni incompleta")
+				}
+				if format == "cades" && r.Format != "cades" || format == "pades" && r.Format != "pades" {
+					return fail(2, "format", "formato input non corrispondente")
+				}
+				if operation == "timestamp" && format == "cades" {
+					var checkMarked func([]SignatureReport, bool) bool
+					checkMarked = func(ss []SignatureReport, top bool) bool {
+						for _, s := range ss {
+							if (s.ID == target || target == "all" && top) && len(s.Timestamps) > 0 {
+								return true
+							}
+							if checkMarked(s.CounterSignatures, false) {
+								return true
+							}
+						}
+						return false
+					}
+					if checkMarked(r.Signatures, true) {
+						return fail(2, "timestamp_exists", "firma selezionata già marcata; rinnovo LTA non implementato")
+					}
+				}
+			}
+		}
+		if operation == "countersign" && mode == "required" && tsaName == "" {
+			return fail(2, "tsa", "la controfirma con marca richiede --tsa (profilo TSA)")
+		}
+		report := newReport(operation)
+		report.Backend = "arss-soap"
+		report.TimestampMode = mode
+		if dry {
+			for _, in := range inputs {
+				report.Results = append(report.Results, FileResult{Input: in.Path, Output: in.Output, InputSHA256: fingerprint(in.Data), Outcome: "planned"})
+			}
+			return c.printReport(report)
+		}
+		var tsa *TSAClient
+		if operation == "timestamp" || tsaName != "" {
+			p, e := c.selectProfile(tsaName)
+			if e != nil {
+				return e
+			}
+			if p.TSAURL == "" {
+				return fail(2, "tsa", "configurare un profilo con --tsa-url per le marche autonome")
+			}
+			creds, e := p.Load(ctx)
+			if e != nil {
+				return e
+			}
+			tsa = &TSAClient{URL: p.TSAURL, User: creds.User, Password: creds.Password}
+			if c.tsaFactory != nil {
+				tsa = c.tsaFactory(p, creds)
+			}
+		}
+		var p Profile
+		var creds Credentials
+		var client *SOAPClient
+		var cert Certificate
+		var session, otp, previous string
+		otpFDUsed := false
+		getCode := func(previous string) (string, error) {
+			if otpFD >= 0 && otpFDUsed {
+				return "", fail(3, "otp_fd", "descriptor OTP già consumato")
+			}
+			if otpFD >= 0 {
+				otpFDUsed = true
+			}
+			if otpFD >= 0 || manualOTP {
+				b, e := c.privateInput(otpFD, "OTP: ")
+				if e != nil {
+					return "", e
+				}
+				code := strings.TrimSpace(string(b))
+				if (len(code) != 6 && len(code) != 8) || strings.Trim(code, "0123456789") != "" || code == previous {
+					return "", fail(3, "otp", "OTP manuale non valido o già usato")
+				}
+				return code, nil
+			}
+			return p.Code(ctx, creds, previous)
+		}
+		if operation != "timestamp" {
+			p, e = c.selectProfile("")
+			if e != nil {
+				return e
+			}
+			if p.DocumentTransfer == "hash_only" {
+				return fail(8, "transfer", "profilo hash_only non supportato dal backend documentale ARSS")
+			}
+			if p.Store == "none" {
+				return fail(2, "profile", "un profilo TSA pubblico non può eseguire firme personali")
+			}
+			unlock, e := profileLock(c.ConfigPath, p.Account+"|"+p.Item+"|"+p.Key)
+			if e != nil {
+				return e
+			}
+			defer unlock()
+			creds, e = p.Load(ctx)
+			if e != nil {
+				return e
+			}
+			client, e = c.soap(p.Endpoint)
+			if e != nil {
+				return e
+			}
+			cert, e = client.Certificate(ctx, creds, p.Certificate)
+			if e != nil {
+				return e
+			}
+			if !time.Now().Before(cert.Cert.NotAfter) || time.Now().Before(cert.Cert.NotBefore) {
+				return fail(3, "certificate", "certificato non utilizzabile alla data corrente")
+			}
+			if len(inputs) > 1 && sessionMode == "auto" || operation == "countersign" {
+				otp, e = getCode("")
+				if e != nil {
+					return e
+				}
+				previous = otp
+				session, e = client.Session(ctx, creds, otp)
+				if e != nil {
+					return e
+				}
+				defer func() {
+					closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					client.Close(closeCtx, creds, session)
+				}()
+			}
+		}
+		hadError := false
+		success := false
+		var lastError error
+		for index, in := range inputs {
+			if ctx.Err() != nil {
+				for _, pending := range inputs[index:] {
+					report.Results = append(report.Results, FileResult{Input: pending.Path, InputSHA256: fingerprint(pending.Data), Outcome: "not_attempted", ErrorKind: "cancelled"})
+				}
+				hadError = true
+				lastError = fail(4, "cancelled", "operazione annullata prima dell'invio")
+				break
+			}
+			result := FileResult{Input: in.Path, InputSHA256: fingerprint(in.Data), Outcome: "failed"}
+			var output []byte
+			if operation != "timestamp" && session == "" {
+				otp, e = getCode(previous)
+				if e == nil {
+					previous = otp
+				}
+			}
+			if e == nil {
+				switch operation {
+				case "sign", "cosign":
+					output, e = client.Sign(ctx, in.Data, creds, cert.ID, otp, session, format, operation == "cosign")
+				case "countersign":
+					var mark TokenMaker
+					if tsa != nil {
+						mark = tsa.Token
+					}
+					output, e = counterSignature(ctx, in.Data, target, cert.Cert, func(ctx context.Context, d []byte) ([]byte, error) {
+						return client.SignHash(ctx, d, creds, cert.ID, otp, session)
+					}, mark)
+				case "timestamp":
+					switch format {
+					case "tsr":
+						output, e = tsa.Stamp(ctx, in.Data)
+					case "tsd":
+						var token []byte
+						token, e = tsa.Token(ctx, in.Data)
+						if e == nil {
+							output, e = makeTSD(in.Data, token)
+						}
+					case "cades":
+						output, e = addCMSTimestamp(ctx, in.Data, target, tsa.Token)
+					case "pades":
+						output, e = pdfTimestamp(ctx, in.Data, *tsa)
+					}
+				}
+			}
+			if e == nil {
+				vopts := opts
+				if format == "tsr" {
+					vopts.Data = in.Data
+					vopts.HasData = true
+				}
+				var v Verification
+				v, e = Verify(ctx, output, vopts)
+				if e != nil {
+					v.Outcome = "invalid"
+				}
+				result.Verification = &v
+				if e == nil && !verifySucceeded(v) {
+					e = fail(5, "output_verification", "risultato non supera i controlli locali")
+				}
+				if e == nil && format == "cades" && operation == "sign" {
+					sd, pe := parseCMS(output)
+					if pe != nil {
+						e = pe
+					} else {
+						content, pe := contentBytes(sd)
+						if pe != nil || !bytes.Equal(content, in.Data) {
+							e = fail(5, "content", "contenuto restituito differente dall’input")
+						}
+					}
+				}
+				if e == nil && format == "pades" && !bytes.HasPrefix(output, in.Data) {
+					e = fail(5, "pdf_preservation", "il servizio ha riscritto il PDF: preservazione byte per byte non dimostrata")
+				}
+				if e == nil && operation == "cosign" {
+					before, pe := Verify(ctx, in.Data, opts)
+					if pe != nil {
+						e = pe
+					} else if len(v.Signatures) != len(before.Signatures)+1 || !preservesSignatures(before.Signatures, v.Signatures) {
+						e = fail(5, "cosign", "le firme originali non sono tutte preservate")
+					}
+				}
+				if e == nil && format == "pades" && (operation == "cosign" || operation == "timestamp") {
+					before, pe := Verify(ctx, in.Data, opts)
+					if pe != nil || !bytes.HasPrefix(output, in.Data) || !preservesSignatures(before.Signatures, v.Signatures) || !preservesTimestamps(before.Timestamps, v.Timestamps) {
+						e = fail(5, "pdf_preservation", "revisione PDF originale o firme precedenti non preservate")
+					}
+				}
+				if e == nil && (operation == "countersign" || operation == "timestamp" && format == "cades") {
+					before, pe := Verify(ctx, in.Data, opts)
+					if pe != nil {
+						e = pe
+					} else if !preservesSignatures(before.Signatures, v.Signatures) {
+						e = fail(5, "preservation", "firme, controfirme o marche originali non preservate")
+					}
+				}
+				if e == nil && mode == "required" && operation != "timestamp" && !newSignaturesMarked(ctx, in.Data, v, opts, operation) {
+					e = fail(5, "timestamp_missing", "marca richiesta assente; risultato non pubblicato")
+				}
+				if e == nil && cert.Cert != nil && operation != "timestamp" && !newSignaturesUseCertificate(ctx, in.Data, v, opts, operation, fingerprint(cert.Cert.Raw)) {
+					e = fail(5, "certificate", "il risultato non contiene il certificato atteso")
+				}
+				if e == nil {
+					result.Verification = &v
+					e = publish(in.Output, output)
+				}
+			}
+			if e != nil {
+				if keepUnverified && len(output) > 0 {
+					quarantine := in.Output + ".unverified"
+					if qe := publish(quarantine, output); qe == nil {
+						result.Output = quarantine
+						result.OutputSHA256 = fingerprint(output)
+					}
+				}
+				result.Error = safeError(e)
+				// An unknown remote outcome must stay visible: later errors in the
+				// batch cannot replace it, or a retry could duplicate a signature.
+				if lastError == nil || ExitCode(lastError) != 4 {
+					lastError = e
+				}
+				if ae, ok := e.(*Error); ok {
+					result.ErrorKind = ae.Kind
+				}
+				hadError = true
+			} else {
+				result.Output = in.Output
+				result.OutputSHA256 = fingerprint(output)
+				result.Outcome = "completed"
+				success = true
+			}
+			report.Results = append(report.Results, result)
+			if hadError && !keepGoing {
+				for _, pending := range inputs[index+1:] {
+					report.Results = append(report.Results, FileResult{Input: pending.Path, InputSHA256: fingerprint(pending.Data), Outcome: "not_attempted"})
+				}
+				break
+			}
+			e = nil
+		}
+		if e = c.printReport(report); e != nil {
+			return e
+		}
+		if manifest != "" {
+			b, _ := json.MarshalIndent(report, "", "  ")
+			if e = publish(manifest, append(b, '\n')); e != nil {
+				return fail(7, "manifest_output", "risultati già riportati; impossibile salvare il manifest, non ripetere le firme")
+			}
+		}
+		if hadError {
+			if success {
+				return fail(7, "partial", "batch completato parzialmente; nessun retry automatico")
+			}
+			return lastError
+		}
+		return nil
+	}}
+	f := cmd.Flags()
+	defaultFormat := "cades"
+	if operation == "timestamp" {
+		defaultFormat = "tsr"
+	}
+	f.StringVar(&format, "format", defaultFormat, "cades, pades (timestamp anche tsr, tsd)")
+	f.StringVar(&mode, "timestamp", "auto", "auto, required oppure off")
+	f.StringVar(&target, "signature", "", "ID della firma da controfirmare/marcare")
+	f.BoolVar(&all, "all-signatures", false, "tutte le firme di primo livello")
+	f.StringVar(&tsaName, "tsa", "", "profilo TSA per marche autonome")
+	f.StringVar(&sessionMode, "session", "auto", "auto oppure per-file")
+	f.StringVar(&manifest, "manifest", "", "nuovo file JSON del risultato batch")
+	f.BoolVar(&dry, "dry-run", false, "pianifica senza leggere credenziali, generare OTP o contattare servizi")
+	f.BoolVar(&keepGoing, "continue-on-error", false, "continua sugli altri file dopo un errore")
+	f.IntVar(&otpFD, "otp-fd", -1, "OTP da descriptor privato >=3, senza seed")
+	f.BoolVar(&manualOTP, "manual-otp", false, "richiedi OTP su terminale con input nascosto")
+	f.BoolVar(&keepUnverified, "keep-unverified", false, "conserva un risultato fallito come .unverified, sempre con esito di errore")
+	return cmd
+}
+
+func newSignaturesMarked(ctx context.Context, input []byte, result Verification, opts VerifyOptions, operation string) bool {
+	old := map[string]bool{}
+	var collect func([]SignatureReport)
+	collect = func(ss []SignatureReport) {
+		for _, s := range ss {
+			old[s.ID] = true
+			collect(s.CounterSignatures)
+		}
+	}
+	if operation != "sign" {
+		r, e := Verify(ctx, input, opts)
+		if e != nil {
+			return false
+		}
+		collect(r.Signatures)
+	}
+	found := false
+	all := true
+	var walk func([]SignatureReport)
+	walk = func(ss []SignatureReport) {
+		for _, s := range ss {
+			if !old[s.ID] {
+				found = true
+				if len(s.Timestamps) == 0 {
+					all = false
+				}
+			}
+			walk(s.CounterSignatures)
+		}
+	}
+	walk(result.Signatures)
+	return found && all
+}
+func profileLock(config, name string) (func(), error) {
+	path, e := configPath(config)
+	if e != nil {
+		return nil, e
+	}
+	if e = os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+		return nil, e
+	}
+	lock := path + "." + fingerprint([]byte(name))[:12] + ".lock"
+	f, e := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return nil, fail(3, "locked", "profilo già in uso o lock residuo; verificare prima di rimuoverlo")
+	}
+	f.Close()
+	return func() { os.Remove(lock) }, nil
+}
+func preservesSignatures(before, after []SignatureReport) bool {
+	for _, b := range before {
+		found := false
+		for _, a := range after {
+			if a.ID == b.ID {
+				found = preservesSignatures(b.CounterSignatures, a.CounterSignatures)
+				for _, bt := range b.Timestamps {
+					present := false
+					for _, at := range a.Timestamps {
+						if bt.TokenSHA256 != "" && bt.TokenSHA256 == at.TokenSHA256 {
+							present = true
+						}
+					}
+					if !present {
+						found = false
+					}
+				}
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+func containsCertificate(ss []SignatureReport, fp string) bool {
+	for _, s := range ss {
+		if s.CertificateSHA256 == fp || containsCertificate(s.CounterSignatures, fp) {
+			return true
+		}
+	}
+	return false
+}
+
+func preservesTimestamps(before, after []TimestampReport) bool {
+	for _, old := range before {
+		found := false
+		for _, current := range after {
+			if old.TokenSHA256 != "" && old.TokenSHA256 == current.TokenSHA256 {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func newSignaturesUseCertificate(ctx context.Context, input []byte, result Verification, opts VerifyOptions, operation, expected string) bool {
+	old := map[string]bool{}
+	var collect func([]SignatureReport)
+	collect = func(ss []SignatureReport) {
+		for _, s := range ss {
+			old[s.ID] = true
+			collect(s.CounterSignatures)
+		}
+	}
+	if operation != "sign" {
+		r, e := Verify(ctx, input, opts)
+		if e != nil {
+			return false
+		}
+		collect(r.Signatures)
+	}
+	found := false
+	var walk func([]SignatureReport) bool
+	walk = func(ss []SignatureReport) bool {
+		for _, s := range ss {
+			if !old[s.ID] {
+				found = true
+				if s.CertificateSHA256 != expected {
+					return false
+				}
+			}
+			if !walk(s.CounterSignatures) {
+				return false
+			}
+		}
+		return true
+	}
+	return walk(result.Signatures) && found
+}

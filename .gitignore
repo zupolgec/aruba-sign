@@ -1,0 +1,16 @@
+# Ambiente locale e documenti firmati con identità personali
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+test-output/
+*.log
+
+# Configurazioni locali: esempi pubblici in docs/examples/
+.env
+.env.*
+profiles.local.json
+profiles.local.json.*.lock
+bin/
+dist/
+internal/app/test-output/

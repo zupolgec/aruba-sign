@@ -1,0 +1,12 @@
+{
+  "fixture": "test-output/prova-firma-soap.txt.p7m",
+  "checks": [
+    {
+      "signature_timestamp_present": true,
+      "imprint_matches_signature": true,
+      "tsa_signature_integrity": true,
+      "tsa_trust": "not_checked",
+      "revocation": "not_checked"
+    }
+  ]
+}

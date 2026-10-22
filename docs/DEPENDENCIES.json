@@ -1,0 +1,159 @@
+{
+  "schema_version": 1,
+  "scope": "go.mod direct and indirect requirements",
+  "go": "1.27",
+  "modules": [
+    {
+      "module": "github.com/digitorus/pdf",
+      "version": "v0.1.2",
+      "go_sum": "h1:RjYEJNbiV6Kcn8QzRi6pwHuOaSieUUrg4EZo4b7KuIQ=",
+      "licenses": [
+        "dependency-licenses/github.com_digitorus_pdf-LICENSE"
+      ],
+      "upstream_version": "v0.1.2",
+      "replacement": "./third_party/pdf",
+      "patches": "../third_party/pdf/PATCHES.md",
+      "local_files_sha256": {
+        "LICENSE": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067",
+        "PATCHES.md": "4c5f2fd31978b97233eb35602cff3753c705c878bb83ef396eceaa79414520bc",
+        "README.md": "24159aa1d270d13dab1cc4a3eef0add0fb06d8242164457f6382e0799f41a788",
+        "go.mod": "6f8095fb75b5985734b4e51c2497d8e36504402891b66bb261478abcc4bc080f",
+        "lex.go": "11953639b81772d4a1c1dd59f9485c9204fb10691a7ac79e6bbea3b0c807f877",
+        "name.go": "80c3e58605f1bfe09d9bc383decb4d56d95a55379eed34cf0fdecd97ba377755",
+        "page.go": "9cc1adb82b5afa8621e373566147a0d2619b4e849ad91792cb966003ae6a2ebf",
+        "ps.go": "b681997ca7ef36883411f65949e77bc953e322edee736e45277973c0c4498f9b",
+        "read.go": "765daccf25193096f299b071d16bf609971c2d84f25900ae9d97e04a966a2d85",
+        "text.go": "e1aca2978958a76906a3153fece17cf3187e60a2a37a7a07894c1feaefe4a056"
+      }
+    },
+    {
+      "module": "github.com/digitorus/pdfsign",
+      "version": "v0.9.0",
+      "go_sum": "h1:c6MuVoLMtJCBNUV1k8Sms8kOg1gj30CMrgVrcmctyfs=",
+      "licenses": [
+        "dependency-licenses/github.com_digitorus_pdfsign-LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/digitorus/pkcs7",
+      "version": "v0.0.0-20260914070511-d678ea5ea03f",
+      "go_sum": "h1:LBDTasGDT7gkpSl3tIq+V4Yy0nr+l+ZmI6VN9MY9FU0=",
+      "licenses": [
+        "dependency-licenses/github.com_digitorus_pkcs7-LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/digitorus/timestamp",
+      "version": "v0.0.0-20260914073129-b4b58b92aa51",
+      "go_sum": "h1:C5oJXjXaNiSSCs4b+yXP3JmMGKgJhuIakXD0UdjhB2k=",
+      "licenses": [
+        "dependency-licenses/github.com_digitorus_timestamp-LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/pquerna/otp",
+      "version": "v1.5.0",
+      "go_sum": "h1:NMMR+WrmaqXU4EzdGJEE1aUUI0AMRzsp96fFFWNPwxs=",
+      "licenses": [
+        "dependency-licenses/github.com_pquerna_otp-LICENSE",
+        "dependency-licenses/github.com_pquerna_otp-NOTICE"
+      ]
+    },
+    {
+      "module": "github.com/spf13/cobra",
+      "version": "v1.10.2",
+      "go_sum": "h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=",
+      "licenses": [
+        "dependency-licenses/github.com_spf13_cobra-LICENSE.txt"
+      ]
+    },
+    {
+      "module": "github.com/zalando/go-keyring",
+      "version": "v0.2.8",
+      "go_sum": "h1:6sD/Ucpl7jNq10rM2pgqTs0sZ9V3qMrqfIIy5YPccHs=",
+      "licenses": [
+        "dependency-licenses/github.com_zalando_go-keyring-LICENSE"
+      ]
+    },
+    {
+      "module": "golang.org/x/crypto",
+      "version": "v0.58.0",
+      "go_sum": "h1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=",
+      "licenses": [
+        "dependency-licenses/golang.org_x_crypto-LICENSE"
+      ]
+    },
+    {
+      "module": "golang.org/x/term",
+      "version": "v0.47.0",
+      "go_sum": "h1:cpyOwQkr2Nzxe2p6KnrTG7Ei2wtzjsuSjhpXXepZ/BM=",
+      "licenses": [
+        "dependency-licenses/golang.org_x_term-LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/boombuler/barcode",
+      "version": "v1.0.1-0.20190219062509-6c824513bacc",
+      "go_sum": "h1:biVzkmvwrH8WK8raXaxBx6fRVTlJILwEwQGL1I/ByEI=",
+      "licenses": [
+        "dependency-licenses/github.com_boombuler_barcode-LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/danieljoos/wincred",
+      "version": "v1.2.3",
+      "go_sum": "h1:v7dZC2x32Ut3nEfRH+vhoZGvN72+dQ/snVXo/vMFLdQ=",
+      "licenses": [
+        "dependency-licenses/github.com_danieljoos_wincred-LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/godbus/dbus/v5",
+      "version": "v5.2.2",
+      "go_sum": "h1:TUR3TgtSVDmjiXOgAAyaZbYmIeP3DPkld3jgKGV8mXQ=",
+      "licenses": [
+        "dependency-licenses/github.com_godbus_dbus_v5-LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/inconshreveable/mousetrap",
+      "version": "v1.1.0",
+      "go_sum": "h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=",
+      "licenses": [
+        "dependency-licenses/github.com_inconshreveable_mousetrap-LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/mattetti/filebuffer",
+      "version": "v1.0.1",
+      "go_sum": "h1:gG7pyfnSIZCxdoKq+cPa8T0hhYtD9NxCdI4D7PTjRLM=",
+      "licenses": [
+        "dependency-licenses/github.com_mattetti_filebuffer-LICENSE"
+      ]
+    },
+    {
+      "module": "github.com/spf13/pflag",
+      "version": "v1.0.9",
+      "go_sum": "h1:9exaQaMOCwffKiiiYk6/BndUBv+iRViNW+4lEMi0PvY=",
+      "licenses": [
+        "dependency-licenses/github.com_spf13_pflag-LICENSE"
+      ]
+    },
+    {
+      "module": "golang.org/x/sys",
+      "version": "v0.49.0",
+      "go_sum": "h1:XbzkgYJHdqh/8m2Uu0W/dQv8nktxx4BFHp1M0gROTXA=",
+      "licenses": [
+        "dependency-licenses/golang.org_x_sys-LICENSE"
+      ]
+    },
+    {
+      "module": "golang.org/x/text",
+      "version": "v0.43.0",
+      "go_sum": "h1:1QivrlhwAsnMOcqgOdl9my7s9OyZl8O5/UGUTJVXoWc=",
+      "licenses": [
+        "dependency-licenses/golang.org_x_text-LICENSE"
+      ]
+    }
+  ]
+}

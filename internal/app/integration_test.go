@@ -1,0 +1,247 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/xml"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/digitorus/pdf"
+	pdfsign "github.com/digitorus/pdfsign/sign"
+	"github.com/zalando/go-keyring"
+)
+
+type fakeAruba struct {
+	t                 *testing.T
+	signer            testPKI
+	tsa               TSAClient
+	calls             map[string]int
+	signCalls, failAt int
+}
+
+func (f *fakeAruba) client() *SOAPClient {
+	return &SOAPClient{Endpoint: DefaultEndpoint, HTTP: &http.Client{Transport: roundTripFunc(f.roundtrip)}}
+}
+func (f *fakeAruba) roundtrip(req *http.Request) (*http.Response, error) {
+	b, _ := io.ReadAll(req.Body)
+	var envelope Element
+	if xml.Unmarshal(b, &envelope) != nil {
+		f.t.Fatal("bad request XML")
+	}
+	bodies := envelope.find("Body")
+	if len(bodies) != 1 || len(bodies[0].Children) != 1 {
+		f.t.Fatal("missing operation")
+	}
+	op := bodies[0].Children[0]
+	f.calls[op.XMLName.Local]++
+	var result Element
+	switch op.XMLName.Local {
+	case "listCert":
+		result = el("return", "", el("app1", "", el("id", "AS0"), el("value", base64.StdEncoding.EncodeToString(f.signer.Cert.Raw))), el("status", "OK"))
+	case "opensession":
+		result = el("return", "TESTSESSION")
+	case "closesession":
+		result = el("return", "", el("status", "OK"))
+	case "signhash":
+		d, e := decode64(op.value("hash"))
+		if e != nil {
+			f.t.Fatal(e)
+		}
+		sig, e := rsa.SignPKCS1v15(rand.Reader, f.signer.Key, crypto.SHA256, d)
+		if e != nil {
+			f.t.Fatal(e)
+		}
+		result = el("return", "", el("signature", base64.StdEncoding.EncodeToString(sig)), el("status", "OK"))
+	default:
+		f.signCalls++
+		if f.signCalls == f.failAt {
+			result = el("return", "", el("status", "KO"), el("return_code", "0030"))
+			break
+		}
+		content, e := decode64(op.value("binaryinput"))
+		if e != nil {
+			f.t.Fatal(e)
+		}
+		var output []byte
+		switch op.XMLName.Local {
+		case "pkcs7signV2":
+			output = signCMS(f.t, content, f.signer)
+			output, e = addCMSTimestamp(req.Context(), output, "all", f.tsa.Token)
+		case "addpkcs7sign":
+			sd, e := parseCMS(content)
+			if e != nil {
+				f.t.Fatal(e)
+			}
+			original, e := contentBytes(sd)
+			if e != nil {
+				f.t.Fatal(e)
+			}
+			extra := signCMS(f.t, original, f.signer)
+			newSD, _ := parseCMS(extra)
+			sd.Signers = append(sd.Signers, newSD.Signers...)
+			appendCertificate(&sd, f.signer.Cert)
+			output, e = encodeCMS(sd)
+		case "pdfsignatureV2":
+			r, e := pdf.NewReader(bytes.NewReader(content), int64(len(content)))
+			if e != nil {
+				f.t.Fatal(e)
+			}
+			var out bytes.Buffer
+			e = pdfsign.Sign(bytes.NewReader(content), &out, r, int64(len(content)), pdfsign.SignData{Certificate: f.signer.Cert, Signer: f.signer.Key, DigestAlgorithm: crypto.SHA256, CertificateChains: [][]*x509.Certificate{{f.signer.Cert, f.signer.Root}}, Signature: pdfsign.SignDataSignature{CertType: pdfsign.ApprovalSignature}})
+			if e != nil {
+				f.t.Fatal(e)
+			}
+			output = out.Bytes()
+		default:
+			f.t.Fatalf("unexpected operation %s", op.XMLName.Local)
+		}
+		if e != nil {
+			f.t.Fatal(e)
+		}
+		result = el("return", "", el("binaryoutput", base64.StdEncoding.EncodeToString(output)), el("status", "OK"))
+	}
+	response, _ := xml.Marshal(el("Envelope", "", el("Body", "", el(op.XMLName.Local+"Response", "", result))))
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(response)), Header: http.Header{}}, nil
+}
+func integrationCLI(t *testing.T) (*CLI, *fakeAruba, string) {
+	t.Helper()
+	dir := t.TempDir()
+	keyring.MockInit()
+	secret, _ := json.Marshal(Credentials{User: "test-user", Password: "test-password", OTPURI: "otpauth://totp/test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&digits=8"})
+	keyring.Set("aruba-sign", "test", string(secret))
+	cfg := Config{1, "test", map[string]Profile{"test": {Store: "keychain", Key: "test", Endpoint: DefaultEndpoint, Domain: "firma"}}}
+	path := filepath.Join(dir, "profiles.json")
+	if e := saveConfig(path, cfg); e != nil {
+		t.Fatal(e)
+	}
+	f := &fakeAruba{t: t, signer: pki(t, false), tsa: mockTSA(t, pki(t, true)), calls: map[string]int{}}
+	c := &CLI{ConfigPath: path, JSON: true, Out: &bytes.Buffer{}, Err: &bytes.Buffer{}, clientFactory: func(string) (*SOAPClient, error) { return f.client(), nil }}
+	return c, f, dir
+}
+func executeOperation(c *CLI, op string, args ...string) error {
+	cmd := c.operationCommand(op)
+	cmd.SetArgs(args)
+	return cmd.ExecuteContext(context.Background())
+}
+
+func TestTimestampManifestDoesNotCarryPreflightStatError(t *testing.T) {
+	c, f, dir := integrationCLI(t)
+	config := Config{1, "public", map[string]Profile{"public": {Store: "none", TSAURL: "https://tsa.example.test/tsr"}}}
+	if e := saveConfig(c.ConfigPath, config); e != nil {
+		t.Fatal(e)
+	}
+	c.tsaFactory = func(Profile, Credentials) *TSAClient { return &f.tsa }
+	path := filepath.Join(dir, "input.bin")
+	if e := os.WriteFile(path, []byte("timestamp without personal credentials"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	manifest := filepath.Join(dir, "result.json")
+	if e := executeOperation(c, "timestamp", "--manifest", manifest, path); e != nil {
+		t.Fatal(e)
+	}
+	b, e := os.ReadFile(manifest)
+	var report Report
+	if e != nil || json.Unmarshal(b, &report) != nil || len(report.Results) != 1 || report.Results[0].Outcome != "completed" {
+		t.Fatal("missing completed manifest", e)
+	}
+	if len(f.calls) != 0 {
+		t.Fatal("timestamp unexpectedly contacted personal signing service", f.calls)
+	}
+}
+func TestBatchSessionEndToEnd(t *testing.T) {
+	c, f, dir := integrationCLI(t)
+	var paths []string
+	for _, name := range []string{"a.bin", "b.bin", "c.bin"} {
+		path := filepath.Join(dir, name)
+		os.WriteFile(path, []byte(name), 0600)
+		paths = append(paths, path)
+	}
+	args := append([]string{"--timestamp", "required"}, paths...)
+	if e := executeOperation(c, "sign", args...); e != nil {
+		t.Fatal(safeError(e))
+	}
+	if f.calls["opensession"] != 1 || f.calls["closesession"] != 1 || f.calls["pkcs7signV2"] != 3 {
+		t.Fatal(f.calls)
+	}
+	for _, path := range paths {
+		b, e := os.ReadFile(path + ".p7m")
+		if e != nil {
+			t.Fatal(e)
+		}
+		r, e := Verify(context.Background(), b, VerifyOptions{Policy: "integrity"})
+		if e != nil || r.Outcome != "valid" || !hasTimestamps(r) {
+			t.Fatal("bad batch result", e)
+		}
+	}
+}
+func TestBatchPartialNoRetry(t *testing.T) {
+	c, f, dir := integrationCLI(t)
+	f.failAt = 2
+	var paths []string
+	for _, name := range []string{"a", "b", "c"} {
+		path := filepath.Join(dir, name)
+		os.WriteFile(path, []byte(name), 0600)
+		paths = append(paths, path)
+	}
+	args := append([]string{"--continue-on-error"}, paths...)
+	e := executeOperation(c, "sign", args...)
+	if ExitCode(e) != 7 {
+		t.Fatal(e)
+	}
+	if f.calls["pkcs7signV2"] != 3 || f.calls["closesession"] != 1 {
+		t.Fatal("retry or session leak", f.calls)
+	}
+	if _, e = os.Stat(paths[1] + ".p7m"); !os.IsNotExist(e) {
+		t.Fatal("failed output published")
+	}
+}
+func TestPAdESServiceFlow(t *testing.T) {
+	c, _, dir := integrationCLI(t)
+	path := filepath.Join(dir, "input.pdf")
+	os.WriteFile(path, testPDF(), 0600)
+	if e := executeOperation(c, "sign", "--format", "pades", path); e != nil {
+		t.Fatal(safeError(e))
+	}
+	b, e := os.ReadFile(filepath.Join(dir, "input.signed.pdf"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	r, e := Verify(context.Background(), b, VerifyOptions{Policy: "integrity"})
+	if e != nil || r.Outcome != "valid" || len(r.Signatures) != 1 {
+		t.Fatal(r, e)
+	}
+}
+func TestCounterServiceHashFlow(t *testing.T) {
+	c, f, dir := integrationCLI(t)
+	original := signCMS(t, []byte("original"), pki(t, false))
+	r, e := Verify(context.Background(), original, VerifyOptions{Policy: "integrity"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	path := filepath.Join(dir, "signed.p7m")
+	os.WriteFile(path, original, 0600)
+	if e := executeOperation(c, "countersign", "--signature", r.Signatures[0].ID, path); e != nil {
+		t.Fatal(safeError(e))
+	}
+	if f.calls["opensession"] != 1 || f.calls["signhash"] != 1 || f.calls["closesession"] != 1 {
+		t.Fatal(f.calls)
+	}
+	output, e := os.ReadFile(filepath.Join(dir, "signed.countersigned.p7m"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	v, e := Verify(context.Background(), output, VerifyOptions{Policy: "integrity"})
+	if e != nil || v.Outcome != "valid" || signatureCount(v.Signatures) != 2 {
+		t.Fatal(v, e)
+	}
+}

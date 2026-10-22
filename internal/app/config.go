@@ -1,0 +1,299 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/totp"
+	"github.com/zalando/go-keyring"
+)
+
+type Profile struct {
+	Store            string `json:"store"`
+	Account          string `json:"account,omitempty"`
+	Vault            string `json:"vault,omitempty"`
+	Item             string `json:"item,omitempty"`
+	UsernameField    string `json:"username_field,omitempty"`
+	PasswordField    string `json:"password_field,omitempty"`
+	OTPField         string `json:"otp_field,omitempty"`
+	OTPKey           string `json:"otp_key,omitempty"`
+	OTPPeriod        uint   `json:"otp_period,omitempty"`
+	Domain           string `json:"domain,omitempty"`
+	Endpoint         string `json:"endpoint,omitempty"`
+	Certificate      string `json:"certificate,omitempty"`
+	DocumentTransfer string `json:"document_transfer,omitempty"`
+	Key              string `json:"key,omitempty"`
+	TSAURL           string `json:"tsa_url,omitempty"`
+}
+type Config struct {
+	SchemaVersion int                `json:"schema_version"`
+	Default       string             `json:"default"`
+	Profiles      map[string]Profile `json:"profiles"`
+}
+type Credentials struct {
+	User     string `json:"username"`
+	Password string `json:"password"`
+	OTPURI   string `json:"otp_uri,omitempty"`
+	Domain   string `json:"-"`
+}
+
+func configPath(path string) (string, error) {
+	if path != "" {
+		return path, nil
+	}
+	d, e := os.UserConfigDir()
+	if e != nil {
+		return "", e
+	}
+	return filepath.Join(d, "aruba-sign", "profiles.json"), nil
+}
+func loadConfig(path string) (Config, error) {
+	var c Config
+	b, e := os.ReadFile(path)
+	if os.IsNotExist(e) {
+		return Config{1, "", map[string]Profile{}}, nil
+	}
+	if e != nil {
+		return c, fail(2, "config", "configurazione non leggibile")
+	}
+	if strictJSON(b, &c) != nil || c.SchemaVersion != 1 {
+		return c, fail(2, "config", "configurazione non valida o versione non supportata")
+	}
+	if c.Profiles == nil {
+		c.Profiles = map[string]Profile{}
+	}
+	return c, nil
+}
+func strictJSON(b []byte, target any) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if e := d.Decode(target); e != nil {
+		return e
+	}
+	var extra any
+	if e := d.Decode(&extra); e != io.EOF {
+		return fail(2, "json", "dati JSON finali inattesi")
+	}
+	return nil
+}
+func saveConfig(path string, c Config) error {
+	b, e := json.MarshalIndent(c, "", "  ")
+	if e != nil {
+		return e
+	}
+	if e = os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+		return fail(2, "config", "directory configurazione non scrivibile")
+	}
+	tmp, e := os.CreateTemp(filepath.Dir(path), ".profiles-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(tmp.Name())
+	if _, e = tmp.Write(append(b, '\n')); e == nil {
+		e = tmp.Sync()
+	}
+	tmp.Close()
+	if e != nil {
+		return e
+	}
+	return os.Rename(tmp.Name(), path)
+}
+func capture(ctx context.Context, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 55*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "op", args...)
+	out, e := cmd.Output()
+	if e != nil {
+		return "", fail(3, "vault", "1Password non accessibile: controllare lo sblocco e l’integrazione CLI")
+	}
+	if len(out) > 1_000_000 {
+		return "", fail(3, "vault", "risposta del vault troppo grande")
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "\r"), nil
+}
+func (p Profile) readField(ctx context.Context, field string) (string, error) {
+	if strings.ContainsAny(field, "/\r\n") {
+		return "", fail(2, "config", "riferimento campo non valido")
+	}
+	ref := "op://" + p.Vault + "/" + p.Item + "/" + field
+	return capture(ctx, "read", "--account", p.Account, ref)
+}
+func (p Profile) Load(ctx context.Context) (Credentials, error) {
+	c := Credentials{Domain: p.Domain}
+	if c.Domain == "" {
+		c.Domain = "firma"
+	}
+	switch p.Store {
+	case "none":
+		if p.TSAURL != "" {
+			return c, nil
+		}
+		return c, fail(2, "config", "il provider none è riservato a TSA pubbliche")
+	case "1password":
+		if p.Account == "" || p.Vault == "" || p.Item == "" {
+			return c, fail(2, "config", "mancano account, vault o item 1Password")
+		}
+		u, pw := p.UsernameField, p.PasswordField
+		if u == "" {
+			u = "username"
+		}
+		if pw == "" {
+			pw = "password"
+		}
+		var e error
+		c.User, e = p.readField(ctx, u)
+		if e != nil {
+			return c, e
+		}
+		c.Password, e = p.readField(ctx, pw)
+		if e != nil {
+			return c, e
+		}
+	case "keychain":
+		b, e := keyring.Get("aruba-sign", p.Key)
+		if e != nil {
+			return c, fail(3, "vault", "vault del sistema non accessibile")
+		}
+		if json.Unmarshal([]byte(b), &c) != nil {
+			return c, fail(3, "vault", "credenziali nel vault non valide")
+		}
+		c.Domain = p.Domain
+		if c.Domain == "" {
+			c.Domain = "firma"
+		}
+	default:
+		return c, fail(2, "config", "provider credenziali non supportato")
+	}
+	if c.User == "" || c.Password == "" {
+		return c, fail(3, "vault", "username o password mancanti")
+	}
+	return c, nil
+}
+func (p Profile) Code(ctx context.Context, c Credentials, previous string) (string, error) {
+	if p.OTPKey != "" {
+		uri, e := keyring.Get("aruba-sign", p.OTPKey)
+		if e != nil {
+			return "", fail(3, "vault", "seed OTP non accessibile nel vault")
+		}
+		c.OTPURI = uri
+	}
+	for attempt := 0; attempt < 310; attempt++ {
+		period := p.OTPPeriod
+		if period == 0 {
+			period = 30
+		}
+		if c.OTPURI != "" {
+			if u, e := url.Parse(c.OTPURI); e == nil && u.Query().Get("period") != "" {
+				n, _ := strconv.ParseUint(u.Query().Get("period"), 10, 32)
+				period = uint(n)
+			}
+		}
+		if period < 1 || period > 300 {
+			return "", fail(2, "otp", "periodo TOTP non valido")
+		}
+		if period >= 10 && int64(period)-time.Now().Unix()%int64(period) < 5 {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(time.Second):
+				continue
+			}
+		}
+		var code string
+		var e error
+		if c.OTPURI != "" {
+			code, e = generateOTP(c.OTPURI, time.Now())
+		} else if p.Store == "1password" {
+			if p.OTPField != "" {
+				code, e = p.readField(ctx, p.OTPField+"?attribute=otp")
+			} else {
+				code, e = capture(ctx, "item", "get", p.Item, "--account", p.Account, "--vault", p.Vault, "--otp")
+			}
+		} else {
+			return "", fail(3, "otp", "nessun generatore OTP configurato")
+		}
+		if e != nil {
+			return "", e
+		}
+		if (len(code) != 6 && len(code) != 8) || strings.Trim(code, "0123456789") != "" {
+			return "", fail(3, "otp", "generatore OTP non valido")
+		}
+		if code != previous {
+			return code, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return "", fail(3, "otp", "il generatore OTP non cambia")
+}
+func generateOTP(uri string, at time.Time) (string, error) {
+	u, e := url.Parse(uri)
+	if e != nil || u.Scheme != "otpauth" || u.Host != "totp" {
+		return "", fail(2, "otp", "serve un URI otpauth://totp completo")
+	}
+	key, e := otp.NewKeyFromURL(uri)
+	if e != nil {
+		return "", fail(2, "otp", "configurazione TOTP non valida")
+	}
+	q := u.Query()
+	digits := 6
+	if q.Get("digits") != "" {
+		digits, e = strconv.Atoi(q.Get("digits"))
+		if e != nil {
+			return "", fail(2, "otp", "cifre TOTP non valide")
+		}
+	}
+	if digits != 6 && digits != 8 {
+		return "", fail(2, "otp", "TOTP supporta 6 o 8 cifre")
+	}
+	period := uint64(30)
+	if q.Get("period") != "" {
+		period, e = strconv.ParseUint(q.Get("period"), 10, 32)
+		if e != nil || period == 0 || period > 300 {
+			return "", fail(2, "otp", "periodo TOTP non valido")
+		}
+	}
+	alg := otp.AlgorithmSHA1
+	switch strings.ToUpper(q.Get("algorithm")) {
+	case "", "SHA1":
+	case "SHA256":
+		alg = otp.AlgorithmSHA256
+	case "SHA512":
+		alg = otp.AlgorithmSHA512
+	default:
+		return "", fail(2, "otp", "algoritmo TOTP non supportato")
+	}
+	code, e := totp.GenerateCodeCustom(key.Secret(), at, totp.ValidateOpts{Period: uint(period), Digits: otp.Digits(digits), Algorithm: alg})
+	if e != nil {
+		return "", fail(2, "otp", "seed TOTP non valido")
+	}
+	return code, nil
+}
+func readFD(fd int) ([]byte, error) {
+	if fd < 3 {
+		return nil, fail(2, "secret_fd", "usare un file descriptor privato >= 3")
+	}
+	f := os.NewFile(uintptr(fd), "secret")
+	if f == nil {
+		return nil, fail(2, "secret_fd", "descriptor non valido")
+	}
+	defer f.Close()
+	b, e := io.ReadAll(io.LimitReader(f, 65537))
+	if e != nil || len(b) > 65536 {
+		return nil, fail(2, "secret_fd", "input segreto non valido")
+	}
+	return b, nil
+}

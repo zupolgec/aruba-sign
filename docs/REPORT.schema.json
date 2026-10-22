@@ -1,0 +1,236 @@
+{
+  "type": "object",
+  "properties": {
+    "operation_id": {
+      "type": "string"
+    },
+    "operation": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "backend": {
+      "type": "string"
+    },
+    "timestamp_mode": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "evaluated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/result"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "operation_id",
+    "operation",
+    "version",
+    "evaluated_at",
+    "results"
+  ],
+  "additionalProperties": true,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:aruba-sign:report:1",
+  "$defs": {
+    "signature": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "parent": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "certificate_sha256": {
+          "type": "string"
+        },
+        "checks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "unknown",
+              "not_checked",
+              "not_applicable"
+            ]
+          }
+        },
+        "timestamps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/timestamp"
+          }
+        },
+        "countersignatures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/signature"
+          }
+        },
+        "revision_end": {
+          "type": "integer"
+        },
+        "covers_current_revision": {
+          "type": "boolean"
+        },
+        "cades_attributes": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "subject",
+        "certificate_sha256",
+        "checks",
+        "covers_current_revision",
+        "cades_attributes"
+      ],
+      "additionalProperties": true
+    },
+    "timestamp": {
+      "type": "object",
+      "properties": {
+        "token_sha256": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "checks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "unknown",
+              "not_checked",
+              "not_applicable"
+            ]
+          }
+        }
+      },
+      "required": [
+        "token_sha256",
+        "time",
+        "subject",
+        "checks"
+      ],
+      "additionalProperties": true
+    },
+    "verification": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "type": "string"
+        },
+        "policy": {
+          "enum": [
+            "integrity",
+            "trusted"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "valid",
+            "invalid",
+            "indeterminate",
+            "unsigned"
+          ]
+        },
+        "checks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "unknown",
+              "not_checked",
+              "not_applicable"
+            ]
+          }
+        },
+        "signatures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/signature"
+          }
+        },
+        "timestamps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/timestamp"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "format",
+        "policy",
+        "outcome",
+        "checks"
+      ],
+      "additionalProperties": true
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "input_sha256": {
+          "type": "string"
+        },
+        "output_sha256": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "error_kind": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "verification": {
+          "$ref": "#/$defs/verification"
+        }
+      },
+      "required": [
+        "input",
+        "input_sha256",
+        "outcome"
+      ],
+      "additionalProperties": true
+    }
+  }
+}

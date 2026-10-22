@@ -1,0 +1,151 @@
+# Aruba Sign CLI
+
+CLI Go per firma remota Aruba, marche temporali e verifica locale. Non richiede
+Java, Python, OpenSSL o l'app Aruba Sign a runtime. 1Password CLI (`op`) serve solo
+per i profili 1Password. Versione iniziale **0.1.1-dev**, con prove reali su documenti
+sintetici: [stato e limiti](STATUS.md), [specifica di riferimento](SPEC.md).
+
+## Avvio
+
+Il binario macOS Apple Silicon è in `bin/aruba-sign`; `./aruba-sign` lo avvia da
+qualsiasi directory e usa `profiles.local.json`, se presente. Quel file contiene
+solo riferimenti ai segreti ed è escluso dalla distribuzione.
+
+```sh
+./aruba-sign --help
+./aruba-sign profile list
+./aruba-sign doctor --profile personale
+./aruba-sign sign --format cades --timestamp required documento.pdf altro.xml
+./aruba-sign sign --format pades --timestamp required documento.pdf altro.pdf
+```
+
+Per compilare: Go 1.27, `make build`. Per verificare: `make test check`.
+`make -j4 release` genera quattro build e `dist/SHA256SUMS`.
+[Inventario e licenze delle dipendenze](DEPENDENCIES.json).
+Le build autonome Linux/Windows/macOS sono in `dist/`; non includono profili,
+credenziali o documenti personali. L'integrazione con il vault nativo è stata
+controllata sul codice e nei test simulati, non provata su ogni piattaforma.
+
+## Profili e credenziali
+
+```sh
+./aruba-sign profile add personale --store 1password \
+  --account ACCOUNT --vault VAULT --item ITEM_ID
+./aruba-sign profile add ufficio --store keychain
+./aruba-sign profile import-otp ufficio
+./aruba-sign doctor --profile ufficio
+```
+
+`keychain` richiede username/password con input nascosto e conserva i segreti nel
+vault del sistema. Su macOS questo backend non garantisce un prompt a ogni lettura:
+un processo dello stesso utente può accedere agli elementi tramite `security`. Per
+autorizzazione desktop interattiva usare il profilo 1Password. `import-otp` richiede un URI `otpauth://totp/...` con input
+nascosto e lo conserva nel vault nativo; non registra un nuovo dispositivo Aruba.
+Sono supportati SHA-1/256/512, 6/8 cifre e periodo esplicito. Se il campo OTP
+1Password ha un periodo diverso da 30 secondi, configurare `--otp-period`.
+
+Il setup accetta anche `--credentials-fd` e `--secret-fd` (descriptor >=3) per
+integrazioni con input privato. La firma accetta `--manual-otp` oppure `--otp-fd`. Quest’ultimo contiene un solo
+codice ed è consumato una sola volta: non è ammesso un batch `--session per-file`
+con quel descriptor. Per OTP distinti usare input manuale o il generatore del vault.
+Non inserire password, seed o OTP nei comandi o nella chat. Con 1Password, `op`
+genera il codice: il seed non viene esportato. Sblocco e autorizzazione desktop
+restano necessari secondo la policy 1Password; il processo ha timeout finiti.
+
+Usare `--config PATH` per una configurazione distinta e `--profile NOME` per
+scegliere l'identità. `--certificate ID_O_SHA256` nel setup fissa il certificato;
+se la risposta contiene certificati diversi serve una selezione esplicita.
+
+## Firma aggiuntiva, controfirma, verifica
+
+```sh
+./aruba-sign cosign --format cades firmato.p7m
+./aruba-sign cosign --format pades firmato.pdf
+./aruba-sign inspect firmato.p7m --json
+./aruba-sign countersign --signature ID firmato.p7m
+./aruba-sign countersign --all-signatures --timestamp required --tsa marche firmato.p7m
+
+./aruba-sign verify --policy integrity --offline firmato.p7m firmato.pdf
+./aruba-sign verify --policy trusted --trust-roots ca.pem firmato.p7m --json
+./aruba-sign extract --output originale.bin firmato.p7m
+```
+
+La controfirma CAdES firma il valore della firma selezionata. Non crea un p7m
+annidato. Per una seconda firma PDF usare `cosign`. `inspect` mostra ID stabili,
+anche delle controfirme; `--all-signatures` seleziona solo il primo livello.
+
+`integrity` verifica digest, firme e legami delle marche; non dichiara fiducia nel
+certificato. `trusted` è il default di `verify`, richiede `--trust-roots ca.pem`
+e aggiunge catena e revoca. Non eredita le CA TLS del sistema. I certificati con
+EKU limitato a TLS, codice o email non sono credenziali documentali accettate.
+Un'evidenza mancante produce `indeterminate`, non un successo. `--offline`
+impedisce i download. Qualificazione UE/QES, validazione storica completa e livelli
+LT/LTA non sono implementati. I PDF con più revisioni possono avere firme
+crittograficamente integre e analisi semantica DocMDP/FieldMDP indeterminata:
+il report conserva questa distinzione, anche quando una nuova firma è stata emessa.
+
+## Marche autonome
+
+Serve un profilo TSA RFC 3161 distinto. Le credenziali della firma Aruba non sono
+necessariamente valide per un account marche.
+
+```sh
+./aruba-sign profile add marche --store keychain --tsa-url https://TSA/endpoint
+# Solo per TSA pubblica senza credenziali:
+./aruba-sign profile add tsa-pubblica --store none --tsa-url https://TSA/endpoint
+
+./aruba-sign timestamp --tsa marche --format tsr documento.pdf firmato.p7m
+./aruba-sign verify --policy integrity --data documento.pdf documento.pdf.tsr
+./aruba-sign timestamp --tsa marche --format tsd file.bin
+./aruba-sign timestamp --tsa marche --format cades --signature ID firmato.p7m
+./aruba-sign timestamp --tsa marche --format pades documento.pdf
+```
+
+TSR marca l'intero file, anche non firmato: conservare l'originale per verificarlo.
+TSD include il documento. Il timestamp CAdES protegge la signature value selezionata,
+anche una controfirma; DocTimeStamp aggiunge una revisione PDF, senza firma personale.
+Una firma già marcata non viene rimarcata: il rinnovo LTA è fuori ambito.
+La TSA riceve l'impronta; per la firma documentale ARSS riceve invece il file completo.
+Il vincolo di profilo `hash_only` viene rifiutato, senza fallback silenzioso.
+
+## Affidabilità e automazione
+
+```sh
+./aruba-sign sign --dry-run --format cades a.pdf b.xml --json
+./aruba-sign sign --timestamp required --manifest risultato.json a.pdf b.xml
+```
+
+Originali invariati, output mai sovrascritti, controllo locale prima della
+pubblicazione atomica. Limiti locali: 64 file, 20 MB per file, 64 MB complessivi.
+Batch sequenziale con una sessione; `--session per-file` per codici distinti.
+Nessun retry automatico delle firme; un timeout può avere esito remoto sconosciuto.
+`--continue-on-error` prosegue sugli altri file. I file mai inviati hanno esito `not_attempted`. Il manifest registra hash ed esiti,
+non segreti; non riprende automaticamente un batch. Se il manifest diventa non scrivibile dopo
+l’emissione, stdout conserva i risultati e l’uscita è 7: non ripetere le firme.
+Una firma emessa non è annullabile.
+
+La modalità marca `auto` riporta quanto inserisce il provider; `required` esige
+una marca integra sulla nuova firma. `off` è rifiutato: Aruba può inserire marche
+anche con `requiredmark=false`. `--keep-unverified` conserva esplicitamente un
+risultato fallito con suffisso `.unverified`, mantenendo l'errore.
+
+Exit code: 0 successo; 2 input/config; 3 autenticazione; 4 trasporto/esito remoto
+incerto; 5 verifica invalida; 6 indeterminata; 7 batch parziale; 8 non supportato.
+JSON versione 1: un risultato per file, con verifiche e stati dei singoli controlli.
+
+Le controfirme prodotte da 0.1.0-dev avevano un errore di ordine DER e non vanno
+consegnate a terzi; non vengono corrette o rifirmate automaticamente. La nuova
+versione le rifiuta. [Correzioni della review](REVIEW.md).
+
+Il prototipo `aruba_probe.py` resta un riferimento storico locale; richiede il
+riferimento non segreto `ARUBA_OP_ITEM` e non è il comando
+corrente. Il contratto SOAP osservato è in `research/endpoint-2.xml`.
+
+## Uso da Claude e altri agenti
+
+La skill in `skills/aruba-sign/SKILL.md` permette di chiedere a un agente "firma
+questo file". Si installa con `npx skills add zupolgec/aruba-sign -g` e usa
+`aruba-sign` dal PATH (`make build install`) con la configurazione predefinita.
+Prevede prima un dry-run nello stesso formato, poi la firma dei soli file indicati
+dall'utente, senza segreti nei comandi e senza alcun nuovo tentativo automatico
+dopo una firma reale non riuscita. Va aggiornata se cambiano comandi o codici di uscita.

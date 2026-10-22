@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:aruba-sign:config:1",
+  "title": "Aruba Sign config v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "default",
+    "profiles"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "default": {
+      "type": "string"
+    },
+    "profiles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "store"
+        ],
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "vault": {
+            "type": "string"
+          },
+          "item": {
+            "type": "string"
+          },
+          "username_field": {
+            "type": "string"
+          },
+          "password_field": {
+            "type": "string"
+          },
+          "otp_field": {
+            "type": "string"
+          },
+          "otp_key": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "certificate": {
+            "type": "string"
+          },
+          "document_transfer": {
+            "enum": [
+              "full",
+              "hash_only"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "tsa_url": {
+            "type": "string"
+          },
+          "store": {
+            "enum": [
+              "1password",
+              "keychain",
+              "none"
+            ]
+          },
+          "otp_period": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300
+          }
+        }
+      }
+    }
+  }
+}
