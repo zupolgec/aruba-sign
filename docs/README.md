@@ -56,6 +56,20 @@ Usare `--config PATH` per una configurazione distinta e `--profile NOME` per
 scegliere l'identità. `--certificate ID_O_SHA256` nel setup fissa il certificato;
 se la risposta contiene certificati diversi serve una selezione esplicita.
 
+## Firma visibile nel PDF
+
+```sh
+./aruba-sign sign --format pades --page 1 --rect 380,40,560,110 --text "Firmato digitalmente" documento.pdf
+```
+
+Senza `--rect` la firma PAdES è invisibile. `--rect x1,y1,x2,y2` indica il
+riquadro in punti PDF (1 punto = 1/72 di pollice; A4 = 595×842), con origine
+nell'angolo in basso a sinistra della pagina. `--page` vale 1 se omesso, `--text` è
+facoltativo e lascia ad Aruba il testo predefinito. Vale per `sign` e `cosign`.
+Pagina e riquadro sono controllati prima di chiedere credenziali, anche nel dry-run;
+non si tiene conto di eventuali pagine ruotate. Implementata e testata con il servizio
+simulato, non ancora provata con una firma reale.
+
 ## Firma aggiuntiva, controfirma, verifica
 
 ```sh

@@ -64,6 +64,11 @@ simulato, SOAP e TSA simulati; nessuna operazione reale implicita.
 
 ## Limiti espliciti
 
+- Firma PAdES visibile (`--rect`, `--page`, `--text`): richiesta SOAP e controlli
+  locali testati con servizio simulato, nessuna prova live. Da verificare con una
+  firma reale: resa grafica di Aruba e accettazione locale dell'eventuale DSS
+  aggiunto dopo il ByteRange, perché l'eccezione DA/DR vale solo per campi invisibili.
+
 - `verify --policy trusted` richiede root PEM esplicite, senza CA TLS implicite, catena e
   revoca OCSP/CRL con download limitati. Se mancano intermedi, revoche o fiducia,
   risponde indeterminato. Non scarica automaticamente intermedi AIA, non usa EU

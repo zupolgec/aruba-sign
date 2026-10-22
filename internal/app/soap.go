@@ -207,11 +207,14 @@ func (s *SOAPClient) Close(ctx context.Context, c Credentials, id string) {
 func signParams(data []byte, c Credentials, certID, otp, session string) Element {
 	return el("SignRequestV2", "", el("binaryinput", base64.StdEncoding.EncodeToString(data)), el("certID", certID), ident("identity", c, otp), el("requiredmark", "false"), el("session_id", session), el("transport", "BYNARYNET"))
 }
-func (s *SOAPClient) Sign(ctx context.Context, data []byte, c Credentials, certID, otp, session, format string, cosign bool) ([]byte, error) {
+func (s *SOAPClient) Sign(ctx context.Context, data []byte, c Credentials, certID, otp, session, format string, cosign bool, appearance *Appearance) ([]byte, error) {
 	op := "pkcs7signV2"
 	params := []Element{signParams(data, c, certID, otp, session)}
 	if format == "pades" {
 		op = "pdfsignatureV2"
+		if appearance != nil {
+			params = append(params, appearance.element())
+		}
 		params = append(params, el("pdfprofile", "PADESBES"))
 	} else {
 		params = append(params, el("detached", "false"))

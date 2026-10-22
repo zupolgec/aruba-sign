@@ -15,8 +15,9 @@ import (
 func (c *CLI) operationCommand(operation string) *cobra.Command {
 	var format, mode, target, tsaName, sessionMode, manifest string
 	var all, dry, keepGoing bool
-	var otpFD int
+	var otpFD, page int
 	var manualOTP bool
+	var rect, text string
 	var keepUnverified bool
 	cmd := &cobra.Command{Use: operation + " FILE...", Args: cobra.MinimumNArgs(1), Short: "Esegui " + operation + " su file espliciti senza modificare gli originali", RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) > 64 {
@@ -58,9 +59,20 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		if tsaName != "" && (operation == "sign" || operation == "cosign") {
 			return fail(8, "tsa", "--tsa non supportato per sign/cosign: usare timestamp separatamente")
 		}
+		appearance, e := parseAppearance(operation, format, page, rect, text)
+		if e != nil {
+			return e
+		}
 		inputs, e := prepare(args, c.OutputDir, operation, format)
 		if e != nil {
 			return e
+		}
+		if appearance != nil {
+			for _, in := range inputs {
+				if e := checkAppearance(in.Data, appearance); e != nil {
+					return e
+				}
+			}
 		}
 		if manifest != "" {
 			manifest, e = filepath.Abs(manifest)
@@ -253,7 +265,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 			if e == nil {
 				switch operation {
 				case "sign", "cosign":
-					output, e = client.Sign(ctx, in.Data, creds, cert.ID, otp, session, format, operation == "cosign")
+					output, e = client.Sign(ctx, in.Data, creds, cert.ID, otp, session, format, operation == "cosign", appearance)
 				case "countersign":
 					var mark TokenMaker
 					if tsa != nil {
@@ -407,6 +419,11 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 	f.BoolVar(&keepGoing, "continue-on-error", false, "continua sugli altri file dopo un errore")
 	f.IntVar(&otpFD, "otp-fd", -1, "OTP da descriptor privato >=3, senza seed")
 	f.BoolVar(&manualOTP, "manual-otp", false, "richiedi OTP su terminale con input nascosto")
+	if operation == "sign" || operation == "cosign" {
+		f.IntVar(&page, "page", 0, "pagina della firma visibile PAdES (default 1)")
+		f.StringVar(&rect, "rect", "", "firma visibile PAdES: x1,y1,x2,y2 in punti, origine in basso a sinistra")
+		f.StringVar(&text, "text", "", "testo della firma visibile PAdES")
+	}
 	f.BoolVar(&keepUnverified, "keep-unverified", false, "conserva un risultato fallito come .unverified, sempre con esito di errore")
 	return cmd
 }
