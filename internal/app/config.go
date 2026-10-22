@@ -98,7 +98,11 @@ func strictJSON(b []byte, target any) error {
 }
 func saveConfig(path string, c Config) error {
 	// Write through a symlinked configuration instead of replacing the link.
-	if resolved, e := filepath.EvalSymlinks(path); e == nil {
+	if fi, e := os.Lstat(path); e == nil && fi.Mode()&os.ModeSymlink != 0 {
+		resolved, e := filepath.EvalSymlinks(path)
+		if e != nil {
+			return fail(2, "config", "collegamento della configurazione non valido")
+		}
 		path = resolved
 	}
 	b, e := json.MarshalIndent(c, "", "  ")

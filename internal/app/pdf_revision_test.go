@@ -74,16 +74,26 @@ func TestPDFPermissionGuard(t *testing.T) {
 // visibleSignedPDF mimics Aruba: a visible signature widget, then an unsigned
 // revision adding DSS and default AcroForm DA/DR.
 func visibleSignedPDF(widget, extraField string) ([]byte, int64) {
+	return visibleSignedPDFWith(widget, extraField, false, "")
+}
+
+// visibleSignedPDFWith can place the extra widget only in the page Annots
+// (not in AcroForm Fields) and add AcroForm entries such as NeedAppearances.
+func visibleSignedPDFWith(widget, extraField string, pageOnly bool, acroExtra string) ([]byte, int64) {
 	var b bytes.Buffer
 	b.WriteString("%PDF-1.4\n")
 	fields := "[6 0 R]"
-	if extraField != "" {
+	if extraField != "" && !pageOnly {
 		fields = "[6 0 R 8 0 R]"
 	}
+	annots := "[6 0 R]"
+	if extraField != "" {
+		annots = "[6 0 R 8 0 R]"
+	}
 	objects := []string{
-		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields " + fields + " /SigFlags 3 >> >>",
+		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields " + fields + " /SigFlags 3" + acroExtra + " >> >>",
 		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Annots [6 0 R] >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Annots " + annots + " >>",
 		"<< >>", "<< >>",
 		widget,
 		"<< /Type /XObject /Subtype /Form /BBox [0 0 180 55] /Length 0 >>\nstream\n\nendstream",
@@ -105,7 +115,7 @@ func visibleSignedPDF(widget, extraField string) ([]byte, int64) {
 	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", size, xref)
 	signed := int64(b.Len())
 	root := b.Len()
-	fmt.Fprintf(&b, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields %s /SigFlags 3 /DA (/Helv 0 Tf 0 g ) /DR << /Font << /Helv %d 0 R >> >> >> /DSS %d 0 R >>\nendobj\n", fields, size, size+1)
+	fmt.Fprintf(&b, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields %s /SigFlags 3%s /DA (/Helv 0 Tf 0 g ) /DR << /Font << /Helv %d 0 R >> >> >> /DSS %d 0 R >>\nendobj\n", fields, acroExtra, size, size+1)
 	font := b.Len()
 	fmt.Fprintf(&b, "%d 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n", size)
 	dss := b.Len()
@@ -183,6 +193,26 @@ func TestDSSUpdateWithUndecodableFilters(t *testing.T) {
 		ok, e := dssOnlyUpdate(b.Bytes(), signed)
 		if (ok && e == nil) == tc.change {
 			t.Fatalf("%s: ok=%v err=%v", tc.name, ok, e)
+		}
+	}
+}
+func TestDSSUpdateDefaultsNeedSafeWidgets(t *testing.T) {
+	const withAP = "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /Rect [225 448 405 503] /F 132 /P 3 0 R /AP << /N 7 0 R >> >>"
+	const invisibleFlag = "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /Rect [225 448 405 503] /F 1 /P 3 0 R >>"
+	const statesNoAS = "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /Rect [225 448 405 503] /F 4 /P 3 0 R /AP << /N << /On 7 0 R >> >> >>"
+	const pageText = "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Amount) /V (100 EUR) /Rect [50 50 200 70] /P 3 0 R >>"
+	for _, tc := range []struct {
+		name, widget, extra, acro string
+		pageOnly                  bool
+	}{
+		{"text widget only in page annots", withAP, pageText, "", true},
+		{"invisible flag does not hide", invisibleFlag, "", "", false},
+		{"state appearances without AS", statesNoAS, "", "", false},
+		{"need appearances", withAP, "", " /NeedAppearances true", false},
+	} {
+		data, signed := visibleSignedPDFWith(tc.widget, tc.extra, tc.pageOnly, tc.acro)
+		if ok, e := dssOnlyUpdate(data, signed); ok && e == nil {
+			t.Fatalf("%s: DA/DR change accepted", tc.name)
 		}
 	}
 }

@@ -249,10 +249,17 @@ func (c *CLI) profileCommand() *cobra.Command {
 		if !ok {
 			return fail(2, "profile", "profilo non configurato")
 		}
-		var names []string
-		if allow != "" {
-			names = strings.Split(allow, ",")
+		names := p.Appearances
+		if cmd.Flags().Changed("allow") {
+			names = nil
+			if allow != "" {
+				names = strings.Split(allow, ",")
+			}
 		}
+		if cmd.Flags().Changed("default") {
+			p.DefaultAppearance = defaultAppearance
+		}
+		defaultAppearance = p.DefaultAppearance
 		for _, n := range append(slices.Clone(names), defaultAppearance) {
 			if _, known := cfg.Appearances[n]; n != "" && !known {
 				return fail(2, "appearance", "aspetto della firma non configurato: "+n)
@@ -261,7 +268,7 @@ func (c *CLI) profileCommand() *cobra.Command {
 		if defaultAppearance != "" && len(names) > 0 && !slices.Contains(names, defaultAppearance) {
 			return fail(2, "appearance", "l'aspetto predefinito deve essere fra quelli consentiti")
 		}
-		p.Appearances, p.DefaultAppearance = names, defaultAppearance
+		p.Appearances = names
 		cfg.Profiles[args[0]] = p
 		return saveConfig(path, cfg)
 	}}

@@ -84,7 +84,9 @@ solo la riga del nome. `--image` usa un'immagine qualsiasi (PNG o JPEG, massimo 
 ```
 
 Ogni profilo può limitare gli aspetti utilizzabili (`--allow`, vuoto = tutti) e
-sceglierne uno predefinito, usato quando si indica solo `--rect`. `--appearance`
+sceglierne uno predefinito, usato quando si indica solo `--rect`. Con un elenco
+non sono ammessi `--image` liberi; senza predefinito serve `--appearance`.
+`set-appearances` modifica solo le opzioni indicate. `--appearance`
 ne sceglie un altro fra quelli consentiti. La configurazione salva il percorso
 dell'immagine, non l'immagine: se il file si sposta, l'aspetto va aggiornato.
 

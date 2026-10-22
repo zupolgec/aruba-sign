@@ -33,14 +33,10 @@ func (c *CLI) appearanceImage(name, image, rect string) (string, error) {
 	if name != "" && image != "" {
 		return "", fail(2, "appearance", "scegliere --appearance oppure --image")
 	}
-	if image != "" || name == "" && rect == "" {
-		return image, nil
+	if image == "" && name == "" && rect == "" {
+		return "", nil
 	}
-	path, e := configPath(c.ConfigPath)
-	if e != nil {
-		return "", e
-	}
-	cfg, e := loadConfig(path)
+	_, cfg, e := c.config()
 	if e != nil {
 		return "", e
 	}
@@ -49,17 +45,29 @@ func (c *CLI) appearanceImage(name, image, rect string) (string, error) {
 		profileName = cfg.Default
 	}
 	profile, known := cfg.Profiles[profileName]
-	if name == "" {
-		if !known || profile.DefaultAppearance == "" {
-			return "", nil
+	restricted := known && len(profile.Appearances) > 0
+	// A profile with an allow list only signs with those appearances: no
+	// ad-hoc image and no implicit plain signature.
+	if image != "" {
+		if restricted {
+			return "", fail(2, "appearance", "questo profilo consente solo gli aspetti configurati: usare --appearance")
 		}
+		return image, nil
+	}
+	if name == "" && known {
 		name = profile.DefaultAppearance
+	}
+	if name == "" {
+		if restricted {
+			return "", fail(2, "appearance", "questo profilo richiede --appearance fra quelli consentiti")
+		}
+		return "", nil
 	}
 	preset, ok := cfg.Appearances[name]
 	if !ok {
 		return "", fail(2, "appearance", "aspetto della firma non configurato; usare appearance add")
 	}
-	if known && len(profile.Appearances) > 0 && !slices.Contains(profile.Appearances, name) {
+	if restricted && !slices.Contains(profile.Appearances, name) {
 		return "", fail(2, "appearance", "aspetto della firma non consentito per questo profilo")
 	}
 	return preset.Image, nil

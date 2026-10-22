@@ -1069,6 +1069,9 @@ func newPNGReader(r io.Reader, param Value) *pngReader {
 		panic("invalid PDF predictor parameters")
 	}
 	rowBytes := (columns*colors*bits + 7) / 8
+	if rowBytes > 1<<22 {
+		panic("PDF predictor row too large")
+	}
 	bpp := int((colors*bits + 7) / 8)
 	return &pngReader{r: r, bpp: bpp, prev: make([]byte, rowBytes), row: make([]byte, 1+rowBytes)}
 }

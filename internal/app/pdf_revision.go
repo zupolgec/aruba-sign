@@ -59,9 +59,11 @@ func dssOnlyUpdate(data []byte, signedEnd int64) (equal bool, err error) {
 	}
 	visited := map[string]bool{}
 	budget := 100_000
+	oldRoot, currentRoot := old.Trailer().Key("Root"), current.Trailer().Key("Root")
+	allowDefaults := defaultsCannotRender(oldRoot.Key("AcroForm"), oldRoot) && defaultsCannotRender(currentRoot.Key("AcroForm"), currentRoot)
 	same := func(key string, skipDSS bool) (bool, error) {
 		indirect := old.Trailer().KeyIsRef(key) && current.Trailer().KeyIsRef(key)
-		return pdfEqual(old.Trailer().Key(key), current.Trailer().Key(key), key, skipDSS, indirect, visited, &budget, 0)
+		return pdfEqual(old.Trailer().Key(key), current.Trailer().Key(key), key, skipDSS, indirect, allowDefaults, visited, &budget, 0)
 	}
 	ok, e := same("Root", true)
 	if e != nil || !ok {
@@ -69,7 +71,7 @@ func dssOnlyUpdate(data []byte, signedEnd int64) (equal bool, err error) {
 	}
 	return same("Info", false)
 }
-func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect bool, visited map[string]bool, budget *int, depth int) (bool, error) {
+func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect, allowDefaults bool, visited map[string]bool, budget *int, depth int) (bool, error) {
 	*budget = *budget - 1
 	if *budget < 0 || depth > 64 {
 		return false, fail(5, "pdf_revision", "limite confronto revisioni superato")
@@ -92,7 +94,7 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect bool, visited map[s
 		filterKeys := func(v pdf.Value) []string {
 			var keys []string
 			for _, k := range v.Keys() {
-				if path == "Root.AcroForm" && (k == "DA" || k == "DR") && signatureOnlyFields(a.Key("Fields"), "", 0) && signatureOnlyFields(b.Key("Fields"), "", 0) {
+				if path == "Root.AcroForm" && (k == "DA" || k == "DR") && allowDefaults {
 					continue
 				}
 				if skipDSS && k == "DSS" {
@@ -107,7 +109,7 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect bool, visited map[s
 			return false, fail(5, "pdf_revision", "struttura PDF differente: "+path)
 		}
 		for _, k := range ak {
-			ok, e := pdfEqual(a.Key(k), b.Key(k), path+"."+k, false, a.KeyIsRef(k) && b.KeyIsRef(k), visited, budget, depth+1)
+			ok, e := pdfEqual(a.Key(k), b.Key(k), path+"."+k, false, a.KeyIsRef(k) && b.KeyIsRef(k), allowDefaults, visited, budget, depth+1)
 			if e != nil || !ok {
 				return false, e
 			}
@@ -134,7 +136,7 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect bool, visited map[s
 			return false, fail(5, "pdf_revision", "struttura PDF differente: "+path)
 		}
 		for i := 0; i < a.Len(); i++ {
-			ok, e := pdfEqual(a.Index(i), b.Index(i), path, false, a.IndexIsRef(i) && b.IndexIsRef(i), visited, budget, depth+1)
+			ok, e := pdfEqual(a.Index(i), b.Index(i), path, false, a.IndexIsRef(i) && b.IndexIsRef(i), allowDefaults, visited, budget, depth+1)
 			if e != nil || !ok {
 				return false, e
 			}
@@ -147,10 +149,17 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect bool, visited map[s
 	}
 }
 
-// signatureOnlyFields reports whether every form field is a signature field
-// and every visible one carries its own appearance stream. Default DA/DR then
-// cannot change how anything is drawn: they only serve fields whose
-// appearance a viewer would have to generate.
+// defaultsCannotRender reports whether AcroForm default DA/DR cannot change
+// what is drawn: no NeedAppearances, every form field is a signature field,
+// and every widget on every page is a signature widget that is hidden, has an
+// empty rectangle, or carries its own appearance stream.
+func defaultsCannotRender(acroForm, root pdf.Value) bool {
+	if acroForm.Key("NeedAppearances").Bool() {
+		return false
+	}
+	return signatureOnlyFields(acroForm.Key("Fields"), "", 0) && signatureOnlyWidgets(root.Key("Pages"), 0, new(int))
+}
+
 func signatureOnlyFields(fields pdf.Value, inherited string, depth int) bool {
 	if depth > 32 {
 		return false
@@ -171,18 +180,67 @@ func signatureOnlyFields(fields pdf.Value, inherited string, depth int) bool {
 			}
 			continue
 		}
-		rect := v.Key("Rect")
-		flags := v.Key("F").Int64()
-		if flags&3 != 0 {
-			continue
-		}
-		if rect.Len() != 4 {
-			return false
-		}
-		zero := rect.Index(2).Float64() == rect.Index(0).Float64() || rect.Index(3).Float64() == rect.Index(1).Float64()
-		if !zero && v.Key("AP").Key("N").IsNull() {
+		if !widgetDrawsItself(v) {
 			return false
 		}
 	}
 	return true
+}
+
+func signatureOnlyWidgets(node pdf.Value, depth int, visited *int) bool {
+	*visited++
+	if depth > 32 || *visited > 200_000 {
+		return false
+	}
+	if kids := node.Key("Kids"); node.Key("Type").Name() == "Pages" {
+		for i := 0; i < kids.Len(); i++ {
+			if !signatureOnlyWidgets(kids.Index(i), depth+1, visited) {
+				return false
+			}
+		}
+		return true
+	}
+	annots := node.Key("Annots")
+	for i := 0; i < annots.Len(); i++ {
+		w := annots.Index(i)
+		if w.Key("Subtype").Name() != "Widget" {
+			continue
+		}
+		if inheritedFieldType(w) != "Sig" || !widgetDrawsItself(w) {
+			return false
+		}
+	}
+	return true
+}
+
+func inheritedFieldType(v pdf.Value) string {
+	for depth := 0; depth < 32 && !v.IsNull(); depth++ {
+		if ft := v.Key("FT").Name(); ft != "" {
+			return ft
+		}
+		v = v.Key("Parent")
+	}
+	return ""
+}
+
+// widgetDrawsItself: Hidden (2) or NoView (32) widgets and empty rectangles
+// draw nothing; otherwise the normal appearance must be a stream, or a state
+// dictionary whose selected /AS state is a stream.
+func widgetDrawsItself(v pdf.Value) bool {
+	if v.Key("F").Int64()&(2|32) != 0 {
+		return true
+	}
+	rect := v.Key("Rect")
+	if rect.Len() != 4 {
+		return false
+	}
+	if rect.Index(2).Float64() == rect.Index(0).Float64() || rect.Index(3).Float64() == rect.Index(1).Float64() {
+		return true
+	}
+	n := v.Key("AP").Key("N")
+	if n.Kind() == pdf.Stream {
+		return true
+	}
+	state := v.Key("AS").Name()
+	return n.Kind() == pdf.Dict && state != "" && n.Key(state).Kind() == pdf.Stream
 }

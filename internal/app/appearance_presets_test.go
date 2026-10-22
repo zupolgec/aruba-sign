@@ -149,3 +149,57 @@ func TestSaveConfigKeepsSymlink(t *testing.T) {
 		t.Fatal("target not updated", c, e)
 	}
 }
+func TestAllowListCannotBeBypassed(t *testing.T) {
+	c, f, dir := integrationCLI(t)
+	logo := setupAppearances(t, c, dir)
+	p := filepath.Join(dir, "a.pdf")
+	os.WriteFile(p, testPDF(), 0600)
+	run := func(args ...string) error {
+		return Run(t.Context(), append([]string{"--config", c.ConfigPath}, args...), &bytes.Buffer{}, &bytes.Buffer{})
+	}
+	// Allow list with a default: an ad-hoc image is not allowed.
+	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--rect", "10,10,100,60", "--image", logo, p); ExitCode(e) != 2 {
+		t.Fatal("--image bypassed the allow list", e)
+	}
+	// Allow list without a default: an explicit appearance is required.
+	if e := run("profile", "set-appearances", "test", "--allow", "way", "--default", ""); e != nil {
+		t.Fatal(safeError(e))
+	}
+	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--rect", "10,10,100,60", p); ExitCode(e) != 2 {
+		t.Fatal("plain signature outside the allow list", e)
+	}
+	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--rect", "10,10,100,60", "--appearance", "way", p); e != nil {
+		t.Fatal("allowed appearance rejected", e)
+	}
+	// set-appearances changes only the given flags.
+	if e := run("profile", "set-appearances", "test", "--default", "way"); e != nil {
+		t.Fatal(safeError(e))
+	}
+	_, cfg, _ := c.config()
+	if got := cfg.Profiles["test"]; len(got.Appearances) != 1 || got.DefaultAppearance != "way" {
+		t.Fatal("set-appearances reset the allow list", got)
+	}
+	// No allow list: any image is fine.
+	if e := run("profile", "set-appearances", "test", "--allow", "", "--default", ""); e != nil {
+		t.Fatal(safeError(e))
+	}
+	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--rect", "10,10,100,60", "--image", logo, p); e != nil {
+		t.Fatal("free image rejected without allow list", e)
+	}
+	if len(f.calls) != 0 {
+		t.Fatal("service contacted", f.calls)
+	}
+}
+func TestSaveConfigRefusesDanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link.json")
+	if e := os.Symlink(filepath.Join(dir, "missing", "real.json"), link); e != nil {
+		t.Skip("symlink unsupported")
+	}
+	if e := saveConfig(link, Config{SchemaVersion: 1, Profiles: map[string]Profile{}}); e == nil {
+		t.Fatal("dangling symlink replaced")
+	}
+	if fi, e := os.Lstat(link); e != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("symlink replaced by a regular file")
+	}
+}

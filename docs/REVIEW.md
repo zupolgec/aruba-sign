@@ -64,6 +64,18 @@ del parser a zero.
 | P3 skill Claude | Nessun retry automatico dopo una firma reale fallita; dry-run nello stesso formato; controllo di `input_sha256`; consenso solo dall'utente; codici di uscita precisati |
 | P3 revoca di certificati scaduti | Accettato: anche una revoca online viene ignorata, esito indeterminato e non invalido |
 
+## Quinto round (firma visibile e aspetti)
+
+| Finding | Correzione / stato |
+|---|---|
+| P2 DA/DR e widget fuori da Fields | La deroga richiede anche che ogni widget su ogni pagina sia di firma e si disegni da sé; NeedAppearances la esclude |
+| P2 aggiramento degli aspetti consentiti | Con un elenco nel profilo, `--image` libero è rifiutato e senza predefinito serve `--appearance` |
+| P3 flag Invisible | Solo Hidden e NoView nascondono un widget; aspetto per stati valido solo con `/AS` |
+| P3 `set-appearances` | Modifica soltanto le opzioni indicate |
+| P3 collegamento rotto | Il salvataggio rifiuta un collegamento alla configurazione non risolvibile |
+| P3 memoria predictor PNG | Riga limitata a 4 MB |
+| P3 aperti | Nessun lock sulle modifiche concorrenti della configurazione; ora visibile presa dall'orologio locale; il dry-run non mostra il testo composto |
+
 ## Artefatti precedenti
 
 Le controfirme della 0.1.0-dev non sono state riparate, riscritte o rifirmate.

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"fmt"
 	"image"
@@ -72,4 +73,30 @@ func TestFlatePNGPredictors(t *testing.T) {
 			t.Fatalf("%s: decoded %d bytes, want %d, err %v", tc.name, len(got), len(tc.want), e)
 		}
 	}
+}
+func TestFlatePNGPredictorRowIsBounded(t *testing.T) {
+	var compressed bytes.Buffer
+	z := zlib.NewWriter(&compressed)
+	z.Write([]byte{0, 1, 2, 3})
+	z.Close()
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.4\n")
+	o1 := b.Len()
+	b.WriteString("1 0 obj\n<< /Type /Catalog /X 2 0 R >>\nendobj\n")
+	o2 := b.Len()
+	fmt.Fprintf(&b, "2 0 obj\n<< /Length %d /Filter /FlateDecode /DecodeParms << /Predictor 15 /Columns 1048576 /Colors 32 /BitsPerComponent 16 >> >>\nstream\n", compressed.Len())
+	b.Write(compressed.Bytes())
+	b.WriteString("\nendstream\nendobj\n")
+	x := b.Len()
+	fmt.Fprintf(&b, "xref\n0 3\n0000000000 65535 f \n%010d 00000 n \n%010d 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", o1, o2, x)
+	r, e := pdf.NewReader(bytes.NewReader(b.Bytes()), int64(b.Len()))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("oversized predictor row accepted")
+		}
+	}()
+	io.ReadAll(r.Trailer().Key("Root").Key("X").Reader())
 }
