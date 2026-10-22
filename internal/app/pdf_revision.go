@@ -92,13 +92,10 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect bool, visited map[s
 		filterKeys := func(v pdf.Value) []string {
 			var keys []string
 			for _, k := range v.Keys() {
-				if path == "Root.AcroForm" && (k == "DA" || k == "DR") && invisibleSignatureFields(a.Key("Fields"), "", 0) && invisibleSignatureFields(b.Key("Fields"), "", 0) {
+				if path == "Root.AcroForm" && (k == "DA" || k == "DR") && signatureOnlyFields(a.Key("Fields"), "", 0) && signatureOnlyFields(b.Key("Fields"), "", 0) {
 					continue
 				}
 				if skipDSS && k == "DSS" {
-					continue
-				}
-				if v.Kind() == pdf.Stream && (k == "Length" || k == "Filter" || k == "DecodeParms") {
 					continue
 				}
 				keys = append(keys, k)
@@ -116,14 +113,13 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect bool, visited map[s
 			}
 		}
 		if a.Kind() == pdf.Stream {
-			ar, br := a.Reader(), b.Reader()
-			defer ar.Close()
-			defer br.Close()
-			av, e := io.ReadAll(io.LimitReader(ar, 20_000_001))
+			// Raw bytes with identical Filter and DecodeParms: any filter works
+			// and a re-encoded stream is not accepted as unchanged.
+			av, e := io.ReadAll(io.LimitReader(a.RawReader(), 20_000_001))
 			if e != nil {
 				return false, e
 			}
-			bv, e := io.ReadAll(io.LimitReader(br, 20_000_001))
+			bv, e := io.ReadAll(io.LimitReader(b.RawReader(), 20_000_001))
 			if e != nil {
 				return false, e
 			}
@@ -151,7 +147,11 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect bool, visited map[s
 	}
 }
 
-func invisibleSignatureFields(fields pdf.Value, inherited string, depth int) bool {
+// signatureOnlyFields reports whether every form field is a signature field
+// and every visible one carries its own appearance stream. Default DA/DR then
+// cannot change how anything is drawn: they only serve fields whose
+// appearance a viewer would have to generate.
+func signatureOnlyFields(fields pdf.Value, inherited string, depth int) bool {
 	if depth > 32 {
 		return false
 	}
@@ -166,7 +166,7 @@ func invisibleSignatureFields(fields pdf.Value, inherited string, depth int) boo
 		}
 		kids := v.Key("Kids")
 		if kids.Len() > 0 {
-			if !invisibleSignatureFields(kids, ft, depth+1) {
+			if !signatureOnlyFields(kids, ft, depth+1) {
 				return false
 			}
 			continue
@@ -179,7 +179,8 @@ func invisibleSignatureFields(fields pdf.Value, inherited string, depth int) boo
 		if rect.Len() != 4 {
 			return false
 		}
-		if rect.Index(2).Float64() != rect.Index(0).Float64() && rect.Index(3).Float64() != rect.Index(1).Float64() {
+		zero := rect.Index(2).Float64() == rect.Index(0).Float64() || rect.Index(3).Float64() == rect.Index(1).Float64()
+		if !zero && v.Key("AP").Key("N").IsNull() {
 			return false
 		}
 	}

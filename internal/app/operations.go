@@ -17,7 +17,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 	var all, dry, keepGoing bool
 	var otpFD, page int
 	var manualOTP bool
-	var rect, text string
+	var rect, text, imagePath string
 	var keepUnverified bool
 	cmd := &cobra.Command{Use: operation + " FILE...", Args: cobra.MinimumNArgs(1), Short: "Esegui " + operation + " su file espliciti senza modificare gli originali", RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) > 64 {
@@ -59,7 +59,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		if tsaName != "" && (operation == "sign" || operation == "cosign") {
 			return fail(8, "tsa", "--tsa non supportato per sign/cosign: usare timestamp separatamente")
 		}
-		appearance, e := parseAppearance(operation, format, page, rect, text)
+		appearance, e := parseAppearance(operation, format, page, rect, text, imagePath)
 		if e != nil {
 			return e
 		}
@@ -423,6 +423,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		f.IntVar(&page, "page", 0, "pagina della firma visibile PAdES (default 1)")
 		f.StringVar(&rect, "rect", "", "firma visibile PAdES: x1,y1,x2,y2 in punti, origine in basso a sinistra")
 		f.StringVar(&text, "text", "", "testo della firma visibile PAdES")
+		f.StringVar(&imagePath, "image", "", "immagine PNG o JPEG della firma visibile PAdES")
 	}
 	f.BoolVar(&keepUnverified, "keep-unverified", false, "conserva un risultato fallito come .unverified, sempre con esito di errore")
 	return cmd

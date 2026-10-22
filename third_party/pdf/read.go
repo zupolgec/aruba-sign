@@ -461,7 +461,8 @@ func readXrefStreamData(r *Reader, strm stream, table []xref, size int64) ([]xre
 			case 2:
 				table[x] = xref{ptr: objptr{uint32(x), 0}, inStream: true, stream: objptr{uint32(v2), 0}, offset: int64(v3)}
 			default:
-				fmt.Printf("invalid xref stream type %d: %x\n", v1, buf)
+				// PDF 32000-1 §7.5.8.3: unknown types are references to null.
+				// Nothing is printed, so --json stdout stays clean.
 			}
 		}
 	}
@@ -1033,25 +1034,46 @@ func applyFilter(rd io.Reader, name string, param Value) io.Reader {
 		if pred.Kind() == Null {
 			return zr
 		}
-		columns := param.Key("Columns").Int64()
-		switch pred.Int64() {
+		switch p := pred.Int64(); {
+		case p == 1:
+			return zr
+		case p >= 10 && p <= 15:
+			return newPNGReader(zr, param)
 		default:
-			fmt.Println("unknown predictor", pred)
-			panic("pred")
-		case 12:
-			return &pngUpReader{r: zr, hist: make([]byte, 1+columns), tmp: make([]byte, 1+columns)}
+			panic("unsupported PDF stream predictor")
 		}
 	}
 }
 
-type pngUpReader struct {
-	r    io.Reader
-	hist []byte
-	tmp  []byte
-	pend []byte
+// pngReader undoes PNG row filters (Predictor 10-15): every row starts with
+// its own filter type, whatever the declared predictor value.
+type pngReader struct {
+	r         io.Reader
+	bpp       int
+	prev, row []byte
+	pend      []byte
 }
 
-func (r *pngUpReader) Read(b []byte) (int, error) {
+func newPNGReader(r io.Reader, param Value) *pngReader {
+	columns, colors, bits := int64(1), int64(1), int64(8)
+	if v := param.Key("Columns"); v.Kind() == Integer {
+		columns = v.Int64()
+	}
+	if v := param.Key("Colors"); v.Kind() == Integer {
+		colors = v.Int64()
+	}
+	if v := param.Key("BitsPerComponent"); v.Kind() == Integer {
+		bits = v.Int64()
+	}
+	if columns < 1 || columns > 1<<20 || colors < 1 || colors > 32 || (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16) {
+		panic("invalid PDF predictor parameters")
+	}
+	rowBytes := (columns*colors*bits + 7) / 8
+	bpp := int((colors*bits + 7) / 8)
+	return &pngReader{r: r, bpp: bpp, prev: make([]byte, rowBytes), row: make([]byte, 1+rowBytes)}
+}
+
+func (r *pngReader) Read(b []byte) (int, error) {
 	n := 0
 	for len(b) > 0 {
 		if len(r.pend) > 0 {
@@ -1061,19 +1083,58 @@ func (r *pngUpReader) Read(b []byte) (int, error) {
 			r.pend = r.pend[m:]
 			continue
 		}
-		_, err := io.ReadFull(r.r, r.tmp)
-		if err != nil {
+		if _, err := io.ReadFull(r.r, r.row); err != nil {
+			if err == io.ErrUnexpectedEOF {
+				err = fmt.Errorf("truncated PNG predictor row")
+			}
 			return n, err
 		}
-		if r.tmp[0] != 2 {
-			return n, fmt.Errorf("malformed PNG-Up encoding")
+		cur := r.row[1:]
+		for i := range cur {
+			var left, upLeft byte
+			if i >= r.bpp {
+				left, upLeft = cur[i-r.bpp], r.prev[i-r.bpp]
+			}
+			up := r.prev[i]
+			switch r.row[0] {
+			case 0:
+			case 1:
+				cur[i] += left
+			case 2:
+				cur[i] += up
+			case 3:
+				cur[i] += byte((int(left) + int(up)) / 2)
+			case 4:
+				cur[i] += paeth(left, up, upLeft)
+			default:
+				return n, fmt.Errorf("malformed PNG predictor row")
+			}
 		}
-		for i, b := range r.tmp {
-			r.hist[i] += b
-		}
-		r.pend = r.hist[1:]
+		copy(r.prev, cur)
+		r.pend = r.prev
 	}
 	return n, nil
+}
+
+func paeth(a, b, c byte) byte {
+	p := int(a) + int(b) - int(c)
+	pa, pb, pc := p-int(a), p-int(b), p-int(c)
+	if pa < 0 {
+		pa = -pa
+	}
+	if pb < 0 {
+		pb = -pb
+	}
+	if pc < 0 {
+		pc = -pc
+	}
+	if pa <= pb && pa <= pc {
+		return a
+	}
+	if pb <= pc {
+		return b
+	}
+	return c
 }
 
 var passwordPad = []byte{
@@ -1354,4 +1415,14 @@ func (v Value) IndexIsRef(i int) bool {
 	}
 	_, ref := x[i].(objptr)
 	return ref
+}
+
+// RawReader returns the stream bytes exactly as stored in the file, without
+// applying filters. Encrypted documents are not supported.
+func (v Value) RawReader() io.Reader {
+	x, ok := v.data.(stream)
+	if !ok || v.r.key != nil {
+		panic("raw stream not available")
+	}
+	return io.NewSectionReader(v.r.f, x.offset, v.Key("Length").Int64())
 }

@@ -59,16 +59,18 @@ se la risposta contiene certificati diversi serve una selezione esplicita.
 ## Firma visibile nel PDF
 
 ```sh
-./aruba-sign sign --format pades --page 1 --rect 380,40,560,110 --text "Firmato digitalmente" documento.pdf
+./aruba-sign sign --format pades --page 4 --rect 225,448,405,503 --image logo.png documento.pdf
 ```
 
 Senza `--rect` la firma PAdES è invisibile. `--rect x1,y1,x2,y2` indica il
 riquadro in punti PDF (1 punto = 1/72 di pollice; A4 = 595×842), con origine
-nell'angolo in basso a sinistra della pagina. `--page` vale 1 se omesso, `--text` è
-facoltativo e lascia ad Aruba il testo predefinito. Vale per `sign` e `cosign`.
-Pagina e riquadro sono controllati prima di chiedere credenziali, anche nel dry-run;
-non si tiene conto di eventuali pagine ruotate. Implementata e testata con il servizio
-simulato, non ancora provata con una firma reale.
+nell'angolo in basso a sinistra della pagina. `--page` vale 1 se omesso. Vale per
+`sign` e `cosign`. Pagina, riquadro e immagine sono controllati prima di chiedere
+credenziali, anche nel dry-run; non si tiene conto di eventuali pagine ruotate.
+
+Il riquadro lo disegna Aruba. Senza opzioni scrive nome del firmatario e data/ora
+UTC. `--image` (PNG o JPEG, massimo 1 MB) aggiunge un'immagine a sinistra, con nome
+e data a destra, come nell'app Aruba Sign. `--text` sostituisce il testo predefinito.
 
 ## Firma aggiuntiva, controfirma, verifica
 

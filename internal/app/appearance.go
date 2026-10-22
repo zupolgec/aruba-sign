@@ -2,6 +2,9 @@ package app
 
 import (
 	"bytes"
+	"encoding/base64"
+	"io"
+	"os"
 	"strconv"
 	"strings"
 	"unicode"
@@ -12,13 +15,14 @@ import (
 // Appearance places a visible PAdES signature: a rectangle in PDF points,
 // origin at the bottom left of the page, as accepted by ARSS.
 type Appearance struct {
-	Page int
-	Rect [4]int
-	Text string
+	Page  int
+	Rect  [4]int
+	Text  string
+	Image []byte
 }
 
-func parseAppearance(operation, format string, page int, rect, text string) (*Appearance, error) {
-	if rect == "" && page == 0 && text == "" {
+func parseAppearance(operation, format string, page int, rect, text, imagePath string) (*Appearance, error) {
+	if rect == "" && page == 0 && text == "" && imagePath == "" {
 		return nil, nil
 	}
 	if operation != "sign" && operation != "cosign" || format != "pades" {
@@ -51,7 +55,31 @@ func parseAppearance(operation, format string, page int, rect, text string) (*Ap
 	if len([]rune(text)) > 200 || strings.IndexFunc(text, unicode.IsControl) >= 0 {
 		return nil, fail(2, "appearance", "--text: massimo 200 caratteri su una riga")
 	}
+	if imagePath != "" {
+		image, e := readAppearanceImage(imagePath)
+		if e != nil {
+			return nil, e
+		}
+		a.Image = image
+	}
 	return a, nil
+}
+
+// readAppearanceImage accepts a PNG or JPEG of at most 1 MB.
+func readAppearanceImage(path string) ([]byte, error) {
+	f, e := os.Open(path)
+	if e != nil {
+		return nil, fail(2, "appearance", "--image non leggibile")
+	}
+	defer f.Close()
+	b, e := io.ReadAll(io.LimitReader(f, 1<<20+1))
+	if e != nil || len(b) > 1<<20 {
+		return nil, fail(2, "appearance", "--image: massimo 1 MB")
+	}
+	if !bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n")) && !bytes.HasPrefix(b, []byte{0xff, 0xd8, 0xff}) {
+		return nil, fail(2, "appearance", "--image: usare un file PNG o JPEG")
+	}
+	return b, nil
 }
 
 // checkAppearance verifies locally that the page exists and the rectangle
@@ -83,13 +111,17 @@ func checkAppearance(data []byte, a *Appearance) (err error) {
 
 // element follows the pdfSignApparence sequence order of the ARSS schema.
 func (a *Appearance) element() Element {
-	children := []Element{
+	var children []Element
+	if len(a.Image) > 0 {
+		children = append(children, el("imageBin", base64.StdEncoding.EncodeToString(a.Image)))
+	}
+	children = append(children,
 		el("leftx", strconv.Itoa(a.Rect[0])),
 		el("lefty", strconv.Itoa(a.Rect[1])),
 		el("page", strconv.Itoa(a.Page)),
 		el("rightx", strconv.Itoa(a.Rect[2])),
 		el("righty", strconv.Itoa(a.Rect[3])),
-	}
+	)
 	if a.Text != "" {
 		children = append(children, el("testo", a.Text))
 	}

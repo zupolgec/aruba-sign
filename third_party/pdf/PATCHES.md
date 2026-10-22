@@ -16,6 +16,10 @@ The import path/API stays unchanged for pdfsign. Local changes:
   scaled with the file size: 128 MB + 2×size consumed bytes, 1,000,000 + 4×size
   objects, 4,000,000 + 4×size resolve calls. Only valid value types are cached.
 - read.go: an object stream header may end exactly at First.
+- read.go: PNG predictors 10-15 (all row filters, Colors/BitsPerComponent)
+  replace the PNG-Up-only reader; predictor 1 accepted; others rejected.
+- read.go: no output on stdout for unknown predictors or xref stream types.
+- read.go: added `Value.RawReader` (stream bytes as stored, no filters).
 - read.go: added `Value.KeyIsRef` and `Value.IndexIsRef` (new API, used by the
   revision comparison to memoize only indirect objects).
 

@@ -2,7 +2,10 @@ package app
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/xml"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -26,7 +29,10 @@ func TestVisiblePAdESSendsAppearance(t *testing.T) {
 	}
 	path := filepath.Join(dir, "input.pdf")
 	os.WriteFile(path, testPDF(), 0600)
-	if e := executeOperation(c, "sign", "--format", "pades", "--page", "1", "--rect", "50,60,250,120", "--text", "Firmato digitalmente", path); e != nil {
+	logo := filepath.Join(dir, "logo.png")
+	logoBytes := pngIDATImage(t)
+	os.WriteFile(logo, logoBytes, 0600)
+	if e := executeOperation(c, "sign", "--format", "pades", "--page", "1", "--rect", "50,60,250,120", "--text", "Firmato digitalmente", "--image", logo, path); e != nil {
 		t.Fatal(safeError(e))
 	}
 	ops := sent.find("pdfsignatureV2")
@@ -40,7 +46,14 @@ func TestVisiblePAdESSendsAppearance(t *testing.T) {
 	if strings.Join(order, ",") != "SignRequestV2,Apparence,pdfprofile" {
 		t.Fatal("element order", order)
 	}
-	want := map[string]string{"leftx": "50", "lefty": "60", "rightx": "250", "righty": "120", "page": "1", "testo": "Firmato digitalmente"}
+	want := map[string]string{"imageBin": base64.StdEncoding.EncodeToString(logoBytes), "leftx": "50", "lefty": "60", "rightx": "250", "righty": "120", "page": "1", "testo": "Firmato digitalmente"}
+	var fields []string
+	for _, child := range ops[0].Children[1].Children {
+		fields = append(fields, child.XMLName.Local)
+	}
+	if strings.Join(fields, ",") != "imageBin,leftx,lefty,page,rightx,righty,testo" {
+		t.Fatal("appearance order", fields)
+	}
 	for k, v := range want {
 		if got := ops[0].Children[1].value(k); got != v {
 			t.Fatalf("%s=%q want %q", k, got, v)
@@ -82,6 +95,9 @@ func TestVisibleOptionsValidatedBeforeCredentials(t *testing.T) {
 		{"sign", "--format", "pades", "--rect", "500,700,700,800", pdfPath},
 		{"sign", "--format", "pades", "--page", "2", "--rect", "50,60,250,120", pdfPath},
 		{"sign", "--format", "pades", "--rect", "50,60,250,120", "--text", "a\nb", pdfPath},
+		{"sign", "--format", "pades", "--image", txt, pdfPath},
+		{"sign", "--format", "pades", "--rect", "50,60,250,120", "--image", txt, pdfPath},
+		{"sign", "--format", "pades", "--rect", "50,60,250,120", "--image", filepath.Join(dir, "missing.png"), pdfPath},
 	} {
 		e := executeOperation(c, args[0], append([]string{"--dry-run"}, args[1:]...)...)
 		if ExitCode(e) != 2 {
@@ -94,4 +110,11 @@ func TestVisibleOptionsValidatedBeforeCredentials(t *testing.T) {
 	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--rect", "50,60,250,120", pdfPath); e != nil {
 		t.Fatal("valid visible dry-run rejected", e)
 	}
+}
+func pngIDATImage(t *testing.T) []byte {
+	var b bytes.Buffer
+	if e := png.Encode(&b, image.NewGray(image.Rect(0, 0, 8, 8))); e != nil {
+		t.Fatal(e)
+	}
+	return b.Bytes()
 }

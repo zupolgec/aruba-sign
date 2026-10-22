@@ -52,8 +52,10 @@ Never ask for passwords, OTP codes or seeds in chat.
    - `.p7m` (default, any file): `aruba-sign sign --format cades --timestamp auto --json FILE...`
    - signed PDF that stays a PDF: `aruba-sign sign --format pades --timestamp auto --json FILE.pdf`
    - visible PAdES signature, only if the user asks for it: add `--rect x1,y1,x2,y2`
-     (PDF points, origin bottom-left, A4 = 595×842), optional `--page N` (default 1)
-     and `--text "..."`. Without `--rect` the PAdES signature is invisible. Use the
+     (PDF points, origin bottom-left, A4 = 595×842), optional `--page N` (default 1),
+     `--image logo.png` (PNG/JPEG ≤ 1 MB, drawn left of name and date) and
+     `--text "..."` (replaces Aruba's default name + UTC date). Without `--rect` the
+     PAdES signature is invisible. Use the
      same options in the dry run: page and rectangle are checked there. If the user
      gives a position in words ("bottom right of the last page"), propose concrete
      coordinates and confirm them before signing.
