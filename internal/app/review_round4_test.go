@@ -110,3 +110,20 @@ func TestDryRunCountersignTimestampNeedsTSA(t *testing.T) {
 		t.Fatalf("exit=%d want 2: %v", ExitCode(e), e)
 	}
 }
+func TestProfileLockFollowsConfigSymlink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "profiles.json")
+	os.WriteFile(real, []byte("{}"), 0600)
+	link := filepath.Join(dir, "link.json")
+	if e := os.Symlink(real, link); e != nil {
+		t.Skip("symlink unsupported")
+	}
+	unlock, e := profileLock(real, "p")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer unlock()
+	if _, e := profileLock(link, "p"); ExitCode(e) != 3 {
+		t.Fatal("same profile locked twice through a symlinked config", e)
+	}
+}

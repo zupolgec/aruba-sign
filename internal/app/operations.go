@@ -452,6 +452,10 @@ func profileLock(config, name string) (func(), error) {
 	if e = os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 		return nil, e
 	}
+	// The same configuration reached through a symlink shares one lock.
+	if resolved, e := filepath.EvalSymlinks(path); e == nil {
+		path = resolved
+	}
 	lock := path + "." + fingerprint([]byte(name))[:12] + ".lock"
 	f, e := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {
