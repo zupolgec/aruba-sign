@@ -19,7 +19,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 	var all, dry, keepGoing bool
 	var otpFD, page int
 	var manualOTP bool
-	var rect, text, imagePath, appearanceName string
+	var rect, text, imagePath, appearanceName, placementsPath string
 	var keepUnverified bool
 	cmd := &cobra.Command{Use: operation + " FILE...", Args: cobra.MinimumNArgs(1), Short: "Esegui " + operation + " su file espliciti senza modificare gli originali", RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) > 64 {
@@ -61,22 +61,48 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		if tsaName != "" && (operation == "sign" || operation == "cosign") {
 			return fail(8, "tsa", "--tsa non supportato per sign/cosign: usare timestamp separatamente")
 		}
-		resolvedImage, e := c.appearanceImage(appearanceName, imagePath, rect)
+		if placementsPath != "" && (rect != "" || page != 0) {
+			return fail(2, "placements", "--placements indica già pagina e riquadro di ogni file: non usare --page o --rect")
+		}
+		resolvedImage, e := c.appearanceImage(appearanceName, imagePath, rect != "" || placementsPath != "")
 		if e != nil {
 			return e
 		}
-		appearance, e := parseAppearance(operation, format, page, rect, text, resolvedImage, appearanceName)
-		if e != nil {
-			return e
+		var placements map[string]Placement
+		if placementsPath != "" {
+			if operation != "sign" && operation != "cosign" || format != "pades" {
+				return fail(2, "appearance", "firma visibile disponibile solo per sign e cosign con --format pades")
+			}
+			if placements, e = loadPlacements(placementsPath); e != nil {
+				return e
+			}
+		}
+		var appearance *Appearance
+		if placements == nil {
+			if appearance, e = parseAppearance(operation, format, page, rect, text, resolvedImage, appearanceName); e != nil {
+				return e
+			}
 		}
 		inputs, e := prepare(args, c.OutputDir, operation, format)
 		if e != nil {
 			return e
 		}
-		if appearance != nil {
-			for _, in := range inputs {
-				if e := checkAppearance(in.Data, appearance); e != nil {
-					return e
+		// appearances holds the visible signature of each input, nil when invisible.
+		appearances := make([]*Appearance, len(inputs))
+		for i, in := range inputs {
+			appearances[i] = appearance
+			if placements != nil {
+				pl, ok := placements[in.Path]
+				if !ok {
+					return fail(2, "placements", "nessuna posizione in --placements per "+filepath.Base(in.Path))
+				}
+				if appearances[i], e = parseAppearance(operation, format, pl.Page, pl.rect(), text, resolvedImage, appearanceName); e != nil {
+					return inFile(in.Path, e)
+				}
+			}
+			if appearances[i] != nil {
+				if e := checkAppearance(in.Data, appearances[i]); e != nil {
+					return inFile(in.Path, e)
 				}
 			}
 		}
@@ -151,8 +177,8 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		report.Backend = "arss-soap"
 		report.TimestampMode = mode
 		if dry {
-			for _, in := range inputs {
-				report.Results = append(report.Results, FileResult{Input: in.Path, Output: in.Output, InputSHA256: fingerprint(in.Data), Outcome: "planned"})
+			for i, in := range inputs {
+				report.Results = append(report.Results, FileResult{Input: in.Path, Output: in.Output, InputSHA256: fingerprint(in.Data), Outcome: "planned", Placement: appearances[i].placement()})
 			}
 			return c.printReport(report)
 		}
@@ -179,8 +205,29 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		var client *SOAPClient
 		var cert Certificate
 		var session, otp, previous string
+		var otpUsed string
 		otpFDUsed := false
 		getCode := func(previous string) (string, error) {
+			lastUsed := lastOTPUse(otpUsed)
+			notify := func(wait time.Duration) {
+				fmt.Fprintf(c.Err, "OTP di questa finestra già usato: attendo il prossimo codice (%s)\n", wait)
+			}
+			if manualOTP {
+				// The authenticator shows the same code for the whole window:
+				// ask only once the next window has started.
+				period := int64(p.OTPPeriod)
+				if period == 0 {
+					period = 30
+				}
+				if next := time.Unix((lastUsed.Unix()/period+1)*period, 0); !lastUsed.IsZero() && time.Now().Before(next) {
+					notify(time.Until(next).Round(time.Second))
+					select {
+					case <-ctx.Done():
+						return "", ctx.Err()
+					case <-time.After(time.Until(next)):
+					}
+				}
+			}
 			if otpFD >= 0 && otpFDUsed {
 				return "", fail(3, "otp_fd", "descriptor OTP già consumato")
 			}
@@ -196,9 +243,13 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				if (len(code) != 6 && len(code) != 8) || strings.Trim(code, "0123456789") != "" || code == previous {
 					return "", fail(3, "otp", "OTP manuale non valido o già usato")
 				}
-				return code, nil
+				return code, recordOTPUse(otpUsed, time.Now())
 			}
-			return p.Code(ctx, creds, previous)
+			code, e := p.Code(ctx, creds, previous, lastUsed, notify)
+			if e != nil {
+				return "", e
+			}
+			return code, recordOTPUse(otpUsed, time.Now())
 		}
 		if operation != "timestamp" {
 			p, e = c.selectProfile("")
@@ -216,6 +267,9 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				return e
 			}
 			defer unlock()
+			if otpUsed, e = otpUsedPath(c.ConfigPath, p.Account+"|"+p.Item+"|"+p.Key); e != nil {
+				return e
+			}
 			creds, e = p.Load(ctx)
 			if e != nil {
 				return e
@@ -263,7 +317,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				lastError = fail(4, "cancelled", "operazione annullata prima dell'invio")
 				break
 			}
-			result := FileResult{Input: in.Path, InputSHA256: fingerprint(in.Data), Outcome: "failed"}
+			result := FileResult{Input: in.Path, InputSHA256: fingerprint(in.Data), Outcome: "failed", Placement: appearances[index].placement()}
 			var output []byte
 			if operation != "timestamp" && session == "" {
 				otp, e = getCode(previous)
@@ -274,7 +328,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 			if e == nil {
 				switch operation {
 				case "sign", "cosign":
-					output, e = client.Sign(ctx, in.Data, creds, cert.ID, otp, session, format, operation == "cosign", withAppText(appearance, cert.Cert))
+					output, e = client.Sign(ctx, in.Data, creds, cert.ID, otp, session, format, operation == "cosign", withAppText(appearances[index], cert.Cert))
 				case "countersign":
 					var mark TokenMaker
 					if tsa != nil {
@@ -434,6 +488,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		f.StringVar(&text, "text", "", "testo al posto del nome nella firma visibile PAdES")
 		f.StringVar(&imagePath, "image", "", "immagine PNG o JPEG della firma visibile PAdES")
 		f.StringVar(&appearanceName, "appearance", "", "aspetto della firma visibile configurato (default del profilo)")
+		f.StringVar(&placementsPath, "placements", "", `JSON con pagina e riquadro per ogni file: {"file.pdf": {"page": N, "rect": [x1, y1, x2, y2]}}`)
 	}
 	f.BoolVar(&keepUnverified, "keep-unverified", false, "conserva un risultato fallito come .unverified, sempre con esito di errore")
 	return cmd
@@ -575,6 +630,21 @@ func newSignaturesUseCertificate(ctx context.Context, input []byte, result Verif
 		return true
 	}
 	return walk(result.Signatures) && found
+}
+
+// inFile names the file in a per-file check error of a batch.
+func inFile(path string, e error) error {
+	if ae, ok := e.(*Error); ok {
+		return fail(ae.Code, ae.Kind, filepath.Base(path)+": "+ae.Message)
+	}
+	return e
+}
+
+func (a *Appearance) placement() *Placement {
+	if a == nil {
+		return nil
+	}
+	return &Placement{a.Page, a.Rect}
 }
 
 // withAppText composes the visible text at signing time, per file.

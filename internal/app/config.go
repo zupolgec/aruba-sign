@@ -197,7 +197,12 @@ func (p Profile) Load(ctx context.Context) (Credentials, error) {
 	}
 	return c, nil
 }
-func (p Profile) Code(ctx context.Context, c Credentials, previous string) (string, error) {
+
+// Code returns a TOTP code from the profile generator. Aruba refuses a code
+// already used (return code 0004), also by an earlier command: lastUsed is when
+// the previous code was generated, and a code from that same window is never
+// returned. notify is called once if Code waits for the next window.
+func (p Profile) Code(ctx context.Context, c Credentials, previous string, lastUsed time.Time, notify func(time.Duration)) (string, error) {
 	if p.OTPKey != "" {
 		uri, e := keyring.Get("aruba-sign", p.OTPKey)
 		if e != nil {
@@ -218,6 +223,18 @@ func (p Profile) Code(ctx context.Context, c Credentials, previous string) (stri
 		}
 		if period < 1 || period > 300 {
 			return "", fail(2, "otp", "periodo TOTP non valido")
+		}
+		if !lastUsed.IsZero() && time.Now().Unix()/int64(period) <= lastUsed.Unix()/int64(period) {
+			if notify != nil {
+				notify(time.Unix((lastUsed.Unix()/int64(period)+1)*int64(period), 0).Sub(time.Now()).Round(time.Second))
+				notify = nil
+			}
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(time.Second):
+				continue
+			}
 		}
 		if period >= 10 && int64(period)-time.Now().Unix()%int64(period) < 5 {
 			select {
@@ -256,6 +273,36 @@ func (p Profile) Code(ctx context.Context, c Credentials, previous string) (stri
 		}
 	}
 	return "", fail(3, "otp", "il generatore OTP non cambia")
+}
+
+// otpUsedPath records when the last OTP of a profile was generated: only the
+// time, never the code. It lives next to the configuration, like the lock.
+func otpUsedPath(config, name string) (string, error) {
+	path, e := configPath(config)
+	if e != nil {
+		return "", e
+	}
+	if resolved, e := filepath.EvalSymlinks(path); e == nil {
+		path = resolved
+	}
+	return path + "." + fingerprint([]byte(name))[:12] + ".otp-used", nil
+}
+func lastOTPUse(path string) time.Time {
+	b, e := os.ReadFile(path)
+	if e != nil {
+		return time.Time{}
+	}
+	n, e := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if e != nil {
+		return time.Time{}
+	}
+	return time.Unix(n, 0)
+}
+func recordOTPUse(path string, at time.Time) error {
+	if e := os.WriteFile(path, []byte(strconv.FormatInt(at.Unix(), 10)+"\n"), 0o600); e != nil {
+		return fail(2, "otp_state", "impossibile registrare l'uso dell'OTP: firma non inviata")
+	}
+	return nil
 }
 func generateOTP(uri string, at time.Time) (string, error) {
 	u, e := url.Parse(uri)

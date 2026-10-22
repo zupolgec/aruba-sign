@@ -61,7 +61,9 @@ La presenza di un token non dimostra da sola né fiducia nella TSA né validità
 - CAdES attached `.p7m` per qualunque contenuto binario; nessuna conversione del file.
 - PAdES per PDF: firma invisibile come default; firma visibile con `--rect`, `--page`,
   `--text`, `--image` e aspetti con nome per profilo (`--appearance`), resa identica
-  all'app Aruba Sign (provata live su documenti sintetici).
+  all'app Aruba Sign (provata live su documenti sintetici). In un batch,
+  `--placements piano.json` assegna pagina e riquadro a ogni file con una sola
+  sessione e un solo OTP.
 - Una invocazione accetta più file; un formato esplicito per batch. `pades` rifiuta
   input non PDF prima di acquisire OTP. Nessuna conversione automatica DOCX/PDF.
 - Profilo obiettivo B-B o B-T. I nomi Aruba BES/BASIC/LTV non sono automaticamente
@@ -260,6 +262,9 @@ in `otp_command`. I prompt e gli errori del provider vanno sanitizzati.
 **SEC-07** — Sessioni in memoria per il solo processo/batch; chiusura best effort
 anche su interruzione. Nessun token sul disco. Lock per profilo durante autenticazione,
 OTP generato all'ultimo istante, attesa della prossima finestra se quasi scaduto.
+Un OTP non si riusa nemmeno fra comandi distinti: la CLI registra accanto alla
+configurazione solo l'istante dell'ultimo OTP del profilo (mai il codice) e attende
+la finestra successiva se quella corrente è già stata usata.
 Massimo un rinnovo dopo un rifiuto OTP esplicito durante l'apertura della sessione;
 nessun retry cieco delle firme. Nessuna promessa di cancellazione perfetta delle
 copie in memoria di runtime con garbage collector.

@@ -98,7 +98,7 @@ func prepare(paths []string, dir, operation, format string) ([]Input, error) {
 		}
 		seen[key] = true
 		if _, e = os.Lstat(output); !os.IsNotExist(e) {
-			return nil, fail(2, "exists", "output già presente o non accessibile: non sovrascrivo")
+			return nil, fail(2, "exists", "output già presente o non accessibile: non sovrascrivo "+filepath.Base(output))
 		}
 		parent, e := os.Stat(filepath.Dir(output))
 		if e != nil || !parent.IsDir() {

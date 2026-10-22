@@ -41,6 +41,17 @@ stata conservata solo con opzione esplicita `.unverified`; dopo la correzione il
 medesimo file è stato verificato e pubblicato, senza una terza firma. Il registro
 di errore iniziale resta disponibile: non va confuso con una prova riuscita.
 
+## Rifiuto 0004 fra comandi ravvicinati
+
+22 ottobre 2026, firme reali di un batch fatto con un comando per file: il secondo
+comando, partito 4 secondi dopo la fine del primo, è stato rifiutato con codice
+Aruba 0004. Dai report entrambi gli OTP cadono nella stessa finestra TOTP di 30
+secondi (15:57:16 e 15:57:20 UTC, finestra 15:57:00–15:57:30): lo stesso codice è
+stato inviato due volte. Il significato ufficiale del codice non è documentato nel
+WSDL; la causa è dedotta dagli orari. Dalla 0.1.1-dev la CLI attende la finestra
+successiva (test `TestOTPWindowNotReusedAcrossInvocations`, che riproduce il
+riuso senza la protezione) e `--placements` evita i comandi multipli.
+
 ## Test automatici
 
 `go test ./... -race` e `go vet ./...`. PKI temporanee generate nei test; vault
@@ -53,6 +64,8 @@ simulato, SOAP e TSA simulati; nessuna operazione reale implicita.
   selezione della controfirma, TSA EKU, manomissioni.
 - Catena fidata/ignota, revoca OCSP positiva e revocata, materiale offline mancante.
 - Batch con una sessione, errore parziale, nessun retry, chiusura della sessione;
+  `--placements` con pagina e riquadro per file in una sessione, validato nel
+  dry-run; OTP mai riusato fra comandi successivi dello stesso profilo;
   manifest di marcatura senza acquisizione di credenziali di firma.
 - PDF: gap Contents/ByteRange, confronto ristretto delle revisioni DSS,
   rifiuto di modifica estranea al DSS; file di regressione live opzionale.

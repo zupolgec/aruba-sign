@@ -41,6 +41,7 @@ type FileResult struct {
 	InputSHA256  string        `json:"input_sha256"`
 	OutputSHA256 string        `json:"output_sha256,omitempty"`
 	Outcome      string        `json:"outcome"`
+	Placement    *Placement    `json:"placement,omitempty"`
 	Verification *Verification `json:"verification,omitempty"`
 	Error        string        `json:"error,omitempty"`
 	ErrorKind    string        `json:"error_kind,omitempty"`
@@ -483,6 +484,9 @@ func (c *CLI) printReport(r Report) error {
 			fmt.Fprintf(c.Out, " → %s", f.Output)
 		}
 		fmt.Fprintln(c.Out)
+		if f.Placement != nil {
+			fmt.Fprintf(c.Out, "  pagina %d, riquadro %s\n", f.Placement.Page, f.Placement.rect())
+		}
 		if f.Error != "" {
 			fmt.Fprintln(c.Out, "  "+f.Error)
 		}
@@ -533,6 +537,6 @@ func (c *CLI) doctorCommand() *cobra.Command {
 }
 func (c *CLI) capabilitiesCommand() *cobra.Command {
 	return &cobra.Command{Use: "capabilities", Args: cobra.NoArgs, Short: "Capacità implementate; non effettua firme di prova", RunE: func(cmd *cobra.Command, args []string) error {
-		return c.emit(map[string]any{"schema_version": 1, "version": Version, "backend": "arss-soap", "document_transfer": "full", "implemented": []string{"cades", "pades", "batch", "cosign-cades", "cosign-pades", "countersign-cades", "timestamp-tsr", "timestamp-tsd", "timestamp-cades", "timestamp-pades", "inspect", "extract", "verify-integrity", "verify-trusted", "1password", "keychain", "native-totp"}, "unsupported": []string{"qualified", "hash-only-sign", "lt-lta", "pades-countersign", "pdf-semantic-revision-validation"}, "account_entitlements": "not_probed", "timestamp_off": "unsupported"})
+		return c.emit(map[string]any{"schema_version": 1, "version": Version, "backend": "arss-soap", "document_transfer": "full", "implemented": []string{"cades", "pades", "pades-placements", "batch", "cosign-cades", "cosign-pades", "countersign-cades", "timestamp-tsr", "timestamp-tsd", "timestamp-cades", "timestamp-pades", "inspect", "extract", "verify-integrity", "verify-trusted", "1password", "keychain", "native-totp"}, "unsupported": []string{"qualified", "hash-only-sign", "lt-lta", "pades-countersign", "pdf-semantic-revision-validation"}, "account_entitlements": "not_probed", "timestamp_off": "unsupported"})
 	}}
 }

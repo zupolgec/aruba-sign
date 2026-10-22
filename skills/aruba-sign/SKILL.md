@@ -41,6 +41,11 @@ Never ask for passwords, OTP codes or seeds in chat.
   exit is 2 or 5 (e.g. publish or local check failed after signing) or 7. Report the
   per-file `results[]` (outcome, error, error_kind) and let the user decide. Files with
   outcome `not_attempted` were never sent.
+- Many files: always one batch command (one session, one OTP), never a loop of
+  separate commands. Aruba refuses an OTP already used (code 0004); the CLI waits for
+  the next OTP window between commands of the same profile, but a batch avoids it.
+  Leave out files whose output (e.g. `.signed.pdf`) already exists: the CLI refuses
+  the whole batch before signing anything.
 - Originals are never modified; outputs are never overwritten. If an output exists the
   CLI refuses: tell the user, do not delete or rename files to work around it.
 
@@ -64,6 +69,12 @@ Never ask for passwords, OTP codes or seeds in chat.
      dry run: page, rectangle and appearance are checked there. If the user gives a
      position in words ("bottom right of the last page"), propose concrete
      coordinates and confirm them before signing.
+   - several visible PDFs, each on its own page/rectangle: **one** command with
+     `--placements plan.json` instead of one command per file. The JSON maps each PDF
+     (relative to the JSON's folder) to `{"page": N, "rect": [x1, y1, x2, y2]}`; extra
+     keys such as notes are ignored. Pass the files to sign explicitly; each needs an
+     entry. Not combinable with `--page`/`--rect`; `--appearance` applies to all.
+     The dry run shows `placement` per file: show it to the user. One session, one OTP.
    Use `cades` unless the user asks for a signed PDF / PAdES. Use `--timestamp required`
    only if the user wants a guaranteed timestamp. `--output-dir DIR` (existing) puts
    outputs elsewhere; `--profile NAME` picks a non-default identity.

@@ -88,6 +88,32 @@ sceglierne uno predefinito, usato quando si indica solo `--rect`. Con un elenco
 non sono ammessi `--image` liberi; senza predefinito serve `--appearance`.
 `set-appearances` modifica solo le opzioni indicate.
 
+### Posizione diversa per ogni file
+
+Per firmare più PDF con una sola chiamata (una sessione, un OTP), ciascuno nella
+propria pagina e nel proprio riquadro:
+
+```sh
+./aruba-sign sign --format pades --appearance way --placements piano.json --dry-run a.pdf b/c.pdf
+./aruba-sign sign --format pades --appearance way --placements piano.json --manifest esito.json a.pdf b/c.pdf
+```
+
+`piano.json` associa a ogni PDF pagina e riquadro, con le stesse regole di `--page`
+e `--rect`:
+
+```json
+{
+  "a.pdf":   {"page": 2, "rect": [316, 158, 486, 206]},
+  "b/c.pdf": {"page": 1, "rect": [190, 230, 350, 275], "nota": "accanto alla firma autografa"}
+}
+```
+
+I percorsi relativi partono dalla cartella del file JSON; altre chiavi (note) sono
+ignorate. Si firmano solo i file indicati sulla riga di comando: ognuno deve avere
+una posizione, le voci in più non sono usate. Non si combina con `--page`/`--rect`;
+`--appearance`, `--image` e `--text` valgono per tutti i file. Dry-run, report e
+manifest riportano `placement` (pagina e riquadro) per ogni file.
+
 L'ora nel riquadro e il `signingTime` vengono dall'orologio del Mac, come nell'app.
 Prima di generare l'OTP l'orologio è confrontato con il server Aruba: oltre un
 minuto di scarto il report riporta l'avviso `clock_skew` (`doctor` mostra sempre
@@ -157,6 +183,12 @@ Il vincolo di profilo `hash_only` viene rifiutato, senza fallback silenzioso.
 Originali invariati, output mai sovrascritti, controllo locale prima della
 pubblicazione atomica. Limiti locali: 64 file, 20 MB per file, 64 MB complessivi.
 Batch sequenziale con una sessione; `--session per-file` per codici distinti.
+Aruba rifiuta un OTP già usato (codice 0004), anche se a usarlo è stato un comando
+precedente: la CLI ricorda per ogni profilo quando ha generato l'ultimo OTP (solo
+l'ora, mai il codice) e, se la finestra è la stessa, attende la successiva e lo
+segnala su stderr. Con `--manual-otp` attende prima di chiedere il codice; un codice
+passato con `--otp-fd` non è controllabile. Per più file conviene comunque un unico
+batch: un solo OTP per tutti.
 Nessun retry automatico delle firme; un timeout può avere esito remoto sconosciuto.
 `--continue-on-error` prosegue sugli altri file. I file mai inviati hanno esito `not_attempted`. Il manifest registra hash ed esiti,
 non segreti; non riprende automaticamente un batch. Se il manifest diventa non scrivibile dopo

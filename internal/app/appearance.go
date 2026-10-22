@@ -5,8 +5,10 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,13 +29,64 @@ type Appearance struct {
 	Image []byte
 }
 
+// Placement is where the visible signature of one file goes.
+type Placement struct {
+	Page int    `json:"page"`
+	Rect [4]int `json:"rect"`
+}
+
+// loadPlacements reads a JSON object mapping each PDF to its page and
+// rectangle. Relative paths are resolved against the placements file's
+// directory; other keys of an entry (e.g. notes) are ignored.
+func loadPlacements(path string) (map[string]Placement, error) {
+	abs, e := filepath.Abs(path)
+	if e != nil {
+		return nil, e
+	}
+	f, e := os.Open(abs)
+	if e != nil {
+		return nil, fail(2, "placements", "--placements non leggibile")
+	}
+	defer f.Close()
+	b, e := io.ReadAll(io.LimitReader(f, 1<<20+1))
+	if e != nil || len(b) > 1<<20 {
+		return nil, fail(2, "placements", "--placements: massimo 1 MB")
+	}
+	var raw map[string]struct {
+		Page *int    `json:"page"`
+		Rect *[4]int `json:"rect"`
+	}
+	if json.Unmarshal(b, &raw) != nil {
+		return nil, fail(2, "placements", `--placements: serve un oggetto JSON {"file.pdf": {"page": N, "rect": [x1, y1, x2, y2]}} con coordinate intere`)
+	}
+	out := map[string]Placement{}
+	for key, v := range raw {
+		if v.Page == nil || v.Rect == nil || *v.Page < 1 {
+			return nil, fail(2, "placements", "--placements: "+key+": servono page (da 1) e rect [x1, y1, x2, y2]")
+		}
+		if !filepath.IsAbs(key) {
+			key = filepath.Join(filepath.Dir(abs), key)
+		}
+		key = filepath.Clean(key)
+		if _, dup := out[key]; dup {
+			return nil, fail(2, "placements", "--placements: file indicato più volte: "+filepath.Base(key))
+		}
+		out[key] = Placement{*v.Page, *v.Rect}
+	}
+	return out, nil
+}
+
+func (p Placement) rect() string {
+	return strconv.Itoa(p.Rect[0]) + "," + strconv.Itoa(p.Rect[1]) + "," + strconv.Itoa(p.Rect[2]) + "," + strconv.Itoa(p.Rect[3])
+}
+
 // appearanceImage resolves the image of a named appearance (or of the
 // profile default when a visible signature is requested without a name).
-func (c *CLI) appearanceImage(name, image, rect string) (string, error) {
+func (c *CLI) appearanceImage(name, image string, visible bool) (string, error) {
 	if name != "" && image != "" {
 		return "", fail(2, "appearance", "scegliere --appearance oppure --image")
 	}
-	if image == "" && name == "" && rect == "" {
+	if image == "" && name == "" && !visible {
 		return "", nil
 	}
 	_, cfg, e := c.config()
