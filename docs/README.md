@@ -8,8 +8,11 @@ sintetici: [stato e limiti](STATUS.md), [specifica di riferimento](SPEC.md).
 ## Avvio
 
 Il binario macOS Apple Silicon è in `bin/aruba-sign`; `./aruba-sign` lo avvia da
-qualsiasi directory e usa `profiles.local.json`, se presente. Quel file contiene
-solo riferimenti ai segreti ed è escluso dalla distribuzione.
+qualsiasi directory. La configurazione dei profili è in
+`~/.config/aruba-sign/profiles.json` (`$XDG_CONFIG_HOME/aruba-sign/` se impostata;
+su Windows la cartella di configurazione dell'utente). Contiene solo riferimenti ai
+segreti, mai i segreti. `./aruba-sign` usa invece `profiles.local.json` nella cartella
+del progetto, se presente: utile per provare una configurazione separata.
 
 ```sh
 ./aruba-sign --help

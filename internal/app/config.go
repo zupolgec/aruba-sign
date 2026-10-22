@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -61,9 +62,21 @@ func configPath(path string) (string, error) {
 	if path != "" {
 		return path, nil
 	}
-	d, e := os.UserConfigDir()
-	if e != nil {
-		return "", e
+	// ~/.config (or XDG_CONFIG_HOME) on every system but Windows, where the
+	// user configuration directory is the convention.
+	d := os.Getenv("XDG_CONFIG_HOME")
+	if d == "" && runtime.GOOS != "windows" {
+		home, e := os.UserHomeDir()
+		if e != nil {
+			return "", e
+		}
+		d = filepath.Join(home, ".config")
+	}
+	if d == "" {
+		var e error
+		if d, e = os.UserConfigDir(); e != nil {
+			return "", e
+		}
 	}
 	return filepath.Join(d, "aruba-sign", "profiles.json"), nil
 }

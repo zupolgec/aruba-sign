@@ -11,6 +11,8 @@ futuri come funzionalità disponibili.
   Aggiornarla quando cambiano comandi, flag o codici di uscita.
 - `research/`: snapshot del contratto SOAP ed evidenze tecniche.
 - `test-output/`, `profiles.local.json`, `bin/`, `dist/`: locali, ignorati.
+  La configurazione reale dei profili è globale in `~/.config/aruba-sign/profiles.json`,
+  non nel repository.
 
 Non modificare l'installazione utente `~/.arubasign/`.
 Mai scrivere segreti in file, log, history o argv: usare 1Password, vault nativo,
