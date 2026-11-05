@@ -251,3 +251,27 @@ func TestCounterServiceHashFlow(t *testing.T) {
 		t.Fatal(v, e)
 	}
 }
+func TestCAdESSignOfPAdESSignedPDF(t *testing.T) {
+	c, _, dir := integrationCLI(t)
+	path := filepath.Join(dir, "input.pdf")
+	os.WriteFile(path, testPDF(), 0600)
+	if e := executeOperation(c, "sign", "--format", "pades", path); e != nil {
+		t.Fatal(safeError(e))
+	}
+	signed := filepath.Join(dir, "input.signed.pdf")
+	// Wrapping a PAdES-signed PDF in a CAdES envelope is not a nested signature.
+	if e := executeOperation(c, "sign", "--format", "cades", signed); e != nil {
+		t.Fatal(safeError(e))
+	}
+	b, e := os.ReadFile(signed + ".p7m")
+	if e != nil {
+		t.Fatal(e)
+	}
+	r, e := Verify(context.Background(), b, VerifyOptions{Policy: "integrity"})
+	if e != nil || r.Outcome != "valid" || len(r.Signatures) != 1 {
+		t.Fatal(r, e)
+	}
+	if e := executeOperation(c, "sign", "--format", "pades", signed); ExitCode(e) != 2 {
+		t.Fatal("accepted PAdES sign of an already signed PDF", e)
+	}
+}

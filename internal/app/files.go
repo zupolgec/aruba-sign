@@ -74,7 +74,8 @@ func prepare(paths []string, dir, operation, format string) ([]Input, error) {
 			if _, e := parseCMS(data); e == nil {
 				return nil, fail(2, "already_signed", "input già firmato: usare cosign o countersign")
 			}
-			if isPDF(data) {
+			// A CAdES envelope around a PAdES-signed PDF does not nest signatures.
+			if format == "pades" {
 				ss, e := pdfEnvelopes(data)
 				if e != nil {
 					return nil, e

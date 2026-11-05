@@ -71,6 +71,8 @@ La presenza di un token non dimostra da sola né fiducia nella TSA né validità
   sul risultato. B-LT/B-LTA sono un'estensione separata, mai sinonimi di "con marca".
 - File già firmati non devono ricevere accidentalmente una firma annidata. `sign`
   li rileva e rinvia a `cosign`/`countersign`; nessun `.p7m.p7m` involontario.
+  Un PDF con firme PAdES (es. documenti emessi già firmati da una piattaforma) si
+  può invece firmare in CAdES: la busta `.pdf.p7m` non annida firme CMS.
 
 ### F-02 — Firma parallela / aggiuntiva
 

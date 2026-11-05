@@ -84,6 +84,8 @@ Never ask for passwords, OTP codes or seeds in chat.
 
 Other operations:
 - `cosign`: add a signature to an already signed file.
+  A PDF that already carries PAdES signatures can still get a plain `sign --format cades`
+  (output `.pdf.p7m`); only `sign --format pades` on it is refused.
 - `countersign --signature ID` (IDs from `inspect`) or `--all-signatures`; with
   `--timestamp required` it also needs `--tsa PROFILE`.
 - `timestamp --tsa PROFILE --format tsr|tsd|cades|pades`; `--format cades` needs
