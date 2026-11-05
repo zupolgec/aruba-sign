@@ -245,3 +245,13 @@ func TestOTPWindowNotReusedAcrossInvocations(t *testing.T) {
 		}
 	}
 }
+func TestPlacementsRejectMalformedRect(t *testing.T) {
+	dir := t.TempDir()
+	for _, rect := range []string{"[10,10,50,50,999]", "[null,10,50,50]", "[10,10,50]"} {
+		path := filepath.Join(dir, "placements.json")
+		os.WriteFile(path, []byte(`{"a.pdf": {"page": 1, "rect": `+rect+`}}`), 0600)
+		if _, e := loadPlacements(path); ExitCode(e) != 2 {
+			t.Fatal("accepted rect", rect, e)
+		}
+	}
+}

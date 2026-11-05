@@ -53,15 +53,15 @@ func loadPlacements(path string) (map[string]Placement, error) {
 		return nil, fail(2, "placements", "--placements: massimo 1 MB")
 	}
 	var raw map[string]struct {
-		Page *int    `json:"page"`
-		Rect *[4]int `json:"rect"`
+		Page *int   `json:"page"`
+		Rect []*int `json:"rect"`
 	}
 	if json.Unmarshal(b, &raw) != nil {
 		return nil, fail(2, "placements", `--placements: serve un oggetto JSON {"file.pdf": {"page": N, "rect": [x1, y1, x2, y2]}} con coordinate intere`)
 	}
 	out := map[string]Placement{}
 	for key, v := range raw {
-		if v.Page == nil || v.Rect == nil || *v.Page < 1 {
+		if v.Page == nil || len(v.Rect) != 4 || *v.Page < 1 || v.Rect[0] == nil || v.Rect[1] == nil || v.Rect[2] == nil || v.Rect[3] == nil {
 			return nil, fail(2, "placements", "--placements: "+key+": servono page (da 1) e rect [x1, y1, x2, y2]")
 		}
 		if !filepath.IsAbs(key) {
@@ -71,7 +71,7 @@ func loadPlacements(path string) (map[string]Placement, error) {
 		if _, dup := out[key]; dup {
 			return nil, fail(2, "placements", "--placements: file indicato più volte: "+filepath.Base(key))
 		}
-		out[key] = Placement{*v.Page, *v.Rect}
+		out[key] = Placement{*v.Page, [4]int{*v.Rect[0], *v.Rect[1], *v.Rect[2], *v.Rect[3]}}
 	}
 	return out, nil
 }
