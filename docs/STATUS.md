@@ -92,8 +92,12 @@ Dopo la revisione:
 - Prova live del 23 novembre 2026 su PDF/A-2b sintetico (Ghostscript), profilo
   personale: firma valida, marca ArubaPEC, DSS con 4 certificati e 2 OCSP, `/Info`,
   XMP e OutputIntent intatti, Lato incorporato.
-- Non verificato con veraPDF: l'installer Java scaricato non è stato eseguito
-  (permesso negato nella sessione). La conformità PDF/A va confermata con veraPDF.
+- veraPDF 1.30.4 (23 novembre 2026, PDF/A-1b e PDF/A-2b sintetici da Ghostscript,
+  firmati con PKI di prova, testo con glifi composti e logo con trasparenza): input
+  e firmati conformi, nessuna violazione introdotta dalla firma. Servite tre
+  correzioni al CIDSet: il sottoinsieme conserva la numerazione dei 3023 glifi di
+  Lato, quindi il CIDSet li elenca tutti (6.3.5-3, 6.2.11.4.2-2). Logo fuso su
+  bianco solo in PDF/A-1; in PDF/A-2/3 e fuori da PDF/A resta la trasparenza.
 
 ## Revisione DSS rifiutata dopo firma PAdES (23 novembre 2026)
 
