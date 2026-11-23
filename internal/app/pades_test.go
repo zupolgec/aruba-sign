@@ -678,3 +678,29 @@ func TestLocalPAdESWithoutValidationDataSources(t *testing.T) {
 		t.Fatal("missing warning")
 	}
 }
+
+// The CIDSet lists every glyph with an outline in the embedded subset,
+// including the components of composite glyphs (PDF/A, ISO 19005-2 6.2.11.4.2).
+func TestLocalPAdESCIDSetCoversComposites(t *testing.T) {
+	r, _ := mustSign(t, testPDF(), "--rect", "50,60,250,110", "--text", "Ștefan Čapek Ελένη")
+	desc := widgetOn(t, r, 1).Key("AP").Key("N").Key("Resources").Key("Font").Key("F1").Key("DescendantFonts").Index(0).Key("FontDescriptor")
+	program, e := parseTrueType([]byte(readStream(t, desc.Key("FontFile2"))))
+	if e != nil {
+		t.Fatal(e)
+	}
+	set := []byte(readStream(t, desc.Key("CIDSet")))
+	listed := func(g int) bool { return g/8 < len(set) && set[g/8]&(0x80>>(g%8)) != 0 }
+	composites := 0
+	for g := 0; g < program.numGlyphs; g++ {
+		present := len(program.glyphData(g)) > 0
+		if present && len(components(program.glyphData(g))) > 0 {
+			composites++
+		}
+		if present && !listed(g) {
+			t.Fatalf("glyph %d is in the font program but not in the CIDSet", g)
+		}
+	}
+	if composites == 0 {
+		t.Fatal("test text should use composite glyphs")
+	}
+}

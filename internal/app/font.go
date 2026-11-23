@@ -67,9 +67,10 @@ func parseTrueType(data []byte) (*trueType, error) {
 	if f.unitsPerEm == 0 || f.hMetrics == 0 || len(f.tables["hmtx"]) < 4*f.hMetrics {
 		return nil, bad
 	}
+	// Without a Unicode cmap (as in an embedded subset) no character maps.
 	cmap := f.tables["cmap"]
 	if len(cmap) < 4 {
-		return nil, bad
+		return f, nil
 	}
 	for i := 0; i < int(binary.BigEndian.Uint16(cmap[2:])); i++ {
 		rec := 4 + 8*i
@@ -86,9 +87,6 @@ func parseTrueType(data []byte) (*trueType, error) {
 		case encoding == 1 && format == 4:
 			f.cmap4 = cmap[off:]
 		}
-	}
-	if f.cmap12 == nil && f.cmap4 == nil {
-		return nil, bad
 	}
 	return f, nil
 }
@@ -113,7 +111,7 @@ func (f *trueType) glyph(r rune) uint16 {
 		return 0
 	}
 	t := f.cmap4
-	if r > 0xffff {
+	if t == nil || r > 0xffff {
 		return 0
 	}
 	c := int(r)
@@ -195,8 +193,9 @@ func components(g []byte) []uint16 {
 }
 
 // subset returns a font program keeping glyph numbers unchanged, with the
-// outlines of the used glyphs (and their components) only.
-func (f *trueType) subset(used map[uint16]bool) []byte {
+// outlines of the used glyphs (and their components) only, and the glyphs it
+// contains.
+func (f *trueType) subset(used map[uint16]bool) ([]byte, map[int]bool) {
 	keep := map[int]bool{0: true}
 	var add func(gid int, depth int)
 	add = func(gid int, depth int) {
@@ -266,7 +265,7 @@ func (f *trueType) subset(used map[uint16]bool) []byte {
 	}
 	font := out.Bytes()
 	binary.BigEndian.PutUint32(font[headAt+8:], 0xB1B0AFBA-tableSum(font))
-	return font
+	return font, keep
 }
 
 func tableSum(b []byte) uint32 {
@@ -301,14 +300,17 @@ func (w *pdfUpdate) embedFont(f *trueType, used map[uint16]rune) uint32 {
 	}
 	name := string(tag) + "+Lato-Regular"
 
-	program := f.subset(set)
+	program, kept := f.subset(set)
 	fileID := w.alloc()
 	w.stream(fileID, fmt.Sprintf("/Length1 %d /Filter /FlateDecode", len(program)), deflate(program))
 
-	maxGid := gids[len(gids)-1]
+	// The CIDSet lists every glyph in the program, components included.
+	maxGid := 0
+	for g := range kept {
+		maxGid = max(maxGid, g)
+	}
 	cidSet := make([]byte, maxGid/8+1)
-	cidSet[0] |= 0x80 // glyph 0
-	for _, g := range gids {
+	for g := range kept {
 		cidSet[g/8] |= 0x80 >> (g % 8)
 	}
 	setID := w.alloc()
