@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"crypto/x509"
 	"encoding/asn1"
-	"encoding/base64"
 	"encoding/json"
+	"image"
 	"io"
 	"os"
 	"path/filepath"
@@ -160,6 +160,10 @@ func parseAppearance(operation, format string, page int, rect, text, imagePath, 
 	if len([]rune(text)) > 200 || strings.IndexFunc(text, unicode.IsControl) >= 0 {
 		return nil, fail(2, "appearance", "--text: massimo 200 caratteri su una riga")
 	}
+	if !fontCovers(text) {
+		return nil, fail(2, "appearance", "--text: caratteri non disponibili nella firma visibile")
+	}
+
 	if imagePath != "" {
 		image, e := readAppearanceImage(imagePath)
 		if e != nil {
@@ -184,6 +188,13 @@ func readAppearanceImage(path string) ([]byte, error) {
 	if !bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n")) && !bytes.HasPrefix(b, []byte{0xff, 0xd8, 0xff}) {
 		return nil, fail(2, "appearance", "--image: usare un file PNG o JPEG")
 	}
+	// Decoded in full now, so a damaged file fails before any credential.
+	if cfg, _, e := image.DecodeConfig(bytes.NewReader(b)); e != nil || cfg.Width*cfg.Height > maxImagePixels {
+		return nil, fail(2, "appearance", "--image non leggibile o troppo grande")
+	}
+	if _, _, e := image.Decode(bytes.NewReader(b)); e != nil {
+		return nil, fail(2, "appearance", "--image danneggiata o incompleta")
+	}
 	return b, nil
 }
 
@@ -199,40 +210,51 @@ func checkAppearance(data []byte, a *Appearance) (err error) {
 	if e != nil {
 		return fail(2, "pdf", "PDF non leggibile")
 	}
-	if a.Page > r.NumPage() {
+	pages, e := pdfPages(r.Trailer().Key("Root"))
+	if e != nil {
+		return e
+	}
+	if a.Page > len(pages) {
 		return fail(2, "appearance", "--page oltre il numero di pagine del PDF")
 	}
-	box := inheritedMediaBox(r.Page(a.Page).V)
-	if box.Len() != 4 {
+	page := pages[a.Page-1]
+	rotation, ok := pageRotation(page)
+	if !ok {
+		return fail(2, "appearance", "rotazione della pagina non valida")
+	}
+	// The size as the reader sees it, on a rotated page too.
+	seenW, seenH := a.Rect[2]-a.Rect[0], a.Rect[3]-a.Rect[1]
+	if rotation == 90 || rotation == 270 {
+		seenW, seenH = seenH, seenW
+	}
+	if seenW < minRectWidth || seenH < minRectHeight {
+		return fail(2, "appearance", "--rect troppo piccolo: almeno 60×20 punti come appare sulla pagina")
+	}
+	// The visible area is the crop box clipped to the media box.
+	llx, lly, urx, ury, ok := pageBox(inheritedMediaBox(page))
+	if !ok {
 		return fail(2, "appearance", "dimensioni della pagina non disponibili")
 	}
-	llx, lly := min(box.Index(0).Float64(), box.Index(2).Float64()), min(box.Index(1).Float64(), box.Index(3).Float64())
-	urx, ury := max(box.Index(0).Float64(), box.Index(2).Float64()), max(box.Index(1).Float64(), box.Index(3).Float64())
+	if cx0, cy0, cx1, cy1, ok := pageBox(inherited(page, "CropBox")); ok {
+		llx, lly, urx, ury = max(llx, cx0), max(lly, cy0), min(urx, cx1), min(ury, cy1)
+	}
 	if float64(a.Rect[0]) < llx || float64(a.Rect[1]) < lly || float64(a.Rect[2]) > urx || float64(a.Rect[3]) > ury {
-		return fail(2, "appearance", "--rect esce dalla pagina")
+		return fail(2, "appearance", "--rect esce dall'area visibile della pagina")
 	}
 	return nil
 }
 
-// element follows the pdfSignApparence sequence order of the ARSS schema.
-func (a *Appearance) element() Element {
-	var children []Element
-	if len(a.Image) > 0 {
-		children = append(children, el("imageBin", base64.StdEncoding.EncodeToString(a.Image)))
+func pageBox(box pdf.Value) (llx, lly, urx, ury float64, ok bool) {
+	if box.Len() != 4 {
+		return 0, 0, 0, 0, false
 	}
-	children = append(children,
-		el("leftx", strconv.Itoa(a.Rect[0])),
-		el("lefty", strconv.Itoa(a.Rect[1])),
-		el("page", strconv.Itoa(a.Page)),
-		el("rightx", strconv.Itoa(a.Rect[2])),
-		el("righty", strconv.Itoa(a.Rect[3])),
-	)
-	if a.Text != "" {
-		children = append(children, el("testo", a.Text))
-	}
-	children = append(children, el("bScaleFont", "true"), el("bShowDateTime", "false"), el("preservePDFA", "true"))
-	return el("Apparence", "", children...)
+	llx, lly = min(box.Index(0).Float64(), box.Index(2).Float64()), min(box.Index(1).Float64(), box.Index(3).Float64())
+	urx, ury = max(box.Index(0).Float64(), box.Index(2).Float64()), max(box.Index(1).Float64(), box.Index(3).Float64())
+	return llx, lly, urx, ury, true
 }
+
+// Smallest rectangle that still holds the three text lines legibly.
+const minRectWidth, minRectHeight = 60, 20
 
 // inheritedMediaBox walks the page tree upwards with a bound, since Parent
 // links in a malformed file may loop.

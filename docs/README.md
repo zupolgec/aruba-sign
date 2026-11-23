@@ -90,12 +90,25 @@ se la risposta contiene certificati diversi serve una selezione esplicita.
 Senza `--rect` la firma PAdES è invisibile. `--rect x1,y1,x2,y2` indica il
 riquadro in punti PDF (1 punto = 1/72 di pollice; A4 = 595×842), con origine
 nell'angolo in basso a sinistra della pagina. `--page` vale 1 se omesso. Vale per
-`sign` e `cosign`. Pagina, riquadro, aspetto e immagine sono controllati prima di
-chiedere credenziali, anche nel dry-run; non si tiene conto di pagine ruotate.
+`sign` e `cosign`. Pagina, riquadro (almeno 60×20 punti, dentro l'area visibile
+della pagina), aspetto, testo e immagine sono controllati prima di chiedere
+credenziali, anche nel dry-run. Sulle pagine ruotate il riquadro si indica sulla
+pagina non ruotata e la firma appare dritta a chi legge. L'immagine viene ridotta
+alla risoluzione utile per il riquadro.
 
-Il riquadro è identico a quello dell'app Aruba Sign: eventuale immagine a sinistra,
+Il PDF firmato è scritto dalla CLI: ad Aruba arriva solo l'impronta SHA-256 da
+firmare, e tornano la firma e la marca temporale dell'account. Il documento
+originale resta intatto byte per byte, metadati compresi. Subito dopo la firma
+la CLI aggiunge i dati per la verifica a lungo termine (catene dei certificati e
+stato di revoca del firmatario e della marca, PAdES-LT): così il file si verifica
+anche fra anni, senza collegarsi alla CA. Se questi dati non sono raggiungibili il
+PDF esce comunque, firmato e marcato, con un avviso in `warnings`.
+
+Il riquadro riprende l'impostazione dell'app Aruba Sign: eventuale immagine a sinistra,
 a destra tre righe con nome del titolare (maiuscole e minuscole), data e ora locali
-e fuso orario (`GMT+02:00`), con carattere adattato al riquadro. `--text` sostituisce
+e fuso orario (`GMT+02:00`), in Lato incorporato e adattato al riquadro. Il
+carattere e l'immagine (senza trasparenza) sono compatibili con PDF/A, e i nomi con
+lettere di altri alfabeti latini, greco o cirillico vengono resi correttamente. `--text` sostituisce
 solo la riga del nome. `--image` usa un'immagine qualsiasi (PNG o JPEG, massimo 1 MB).
 
 ### Aspetti con nome

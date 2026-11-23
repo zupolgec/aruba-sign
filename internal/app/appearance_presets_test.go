@@ -5,9 +5,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
-	"encoding/xml"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,25 +28,16 @@ func TestAppStyleText(t *testing.T) {
 	}
 }
 
-// capturePAdES signs one PDF and returns the Apparence element sent to ARSS.
-func capturePAdES(t *testing.T, c *CLI, f *fakeAruba, args ...string) (Element, error) {
-	var sent Element
-	c.clientFactory = func(string) (*SOAPClient, error) {
-		return &SOAPClient{Endpoint: DefaultEndpoint, HTTP: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			b, _ := io.ReadAll(req.Body)
-			req.Body = io.NopCloser(bytes.NewReader(b))
-			if strings.Contains(string(b), "pdfsignatureV2") {
-				xml.Unmarshal(b, &sent)
-			}
-			return f.roundtrip(req)
-		})}}, nil
+// capturePAdES signs one PDF and returns the appearance drawn in the output
+// and whether it carries an image.
+func capturePAdES(t *testing.T, c *CLI, f *fakeAruba, args ...string) (string, bool, error) {
+	if e := executeOperation(c, "sign", args...); e != nil {
+		return "", false, e
 	}
-	e := executeOperation(c, "sign", args...)
-	ops := sent.find("Apparence")
-	if len(ops) == 0 {
-		return Element{}, e
-	}
-	return ops[0], e
+	in := args[len(args)-1]
+	r, _ := signedOutput(t, filepath.Dir(in), strings.TrimSuffix(filepath.Base(in), ".pdf")+".signed.pdf")
+	ap := widgetOn(t, r, 1).Key("AP").Key("N")
+	return strings.Join(appearanceText(t, ap), "\n"), !ap.Key("Resources").Key("XObject").Key("Im1").IsNull(), nil
 }
 func setupAppearances(t *testing.T, c *CLI, dir string) string {
 	logo := filepath.Join(dir, "way.png")
@@ -67,33 +55,24 @@ func setupAppearances(t *testing.T, c *CLI, dir string) string {
 }
 func TestVisibleSignatureUsesProfileAppearances(t *testing.T) {
 	c, f, dir := integrationCLI(t)
-	logo := setupAppearances(t, c, dir)
-	logoBytes, _ := os.ReadFile(logo)
+	setupAppearances(t, c, dir)
 	pdfPath := func(name string) string {
 		p := filepath.Join(dir, name)
 		os.WriteFile(p, testPDF(), 0600)
 		return p
 	}
-	// Default appearance of the profile: logo, app-style text, scaled font.
-	a, e := capturePAdES(t, c, f, "--format", "pades", "--rect", "225,448,405,503", pdfPath("a.pdf"))
+	// Default appearance of the profile: logo and app-style text.
+	content, image, e := capturePAdES(t, c, f, "--format", "pades", "--rect", "225,448,405,503", pdfPath("a.pdf"))
 	if e != nil {
 		t.Fatal(safeError(e))
 	}
-	var fields []string
-	for _, child := range a.Children {
-		fields = append(fields, child.XMLName.Local)
+	if lines := strings.Split(content, "\n"); !image || len(lines) != 3 || lines[0] != "Test Signer" || !strings.HasPrefix(lines[2], "GMT") {
+		t.Fatalf("app style missing: %q", content)
 	}
-	if strings.Join(fields, ",") != "imageBin,leftx,lefty,page,rightx,righty,testo,bScaleFont,bShowDateTime,preservePDFA" {
-		t.Fatal("appearance fields", fields)
-	}
-	if a.value("bScaleFont") != "true" || a.value("bShowDateTime") != "false" || a.value("preservePDFA") != "true" || len(strings.Split(a.value("testo"), "\n")) != 3 || !strings.HasPrefix(a.value("testo"), "Test Signer\n") {
-		t.Fatalf("app style missing: %+v", a)
-	}
-	_ = logoBytes
 	// Named appearance without logo.
-	a, e = capturePAdES(t, c, f, "--format", "pades", "--rect", "225,448,405,503", "--appearance", "semplice", pdfPath("b.pdf"))
-	if e != nil || len(a.find("imageBin")) != 0 || a.value("testo") == "" {
-		t.Fatal("plain appearance", e, a)
+	content, image, e = capturePAdES(t, c, f, "--format", "pades", "--rect", "225,448,405,503", "--appearance", "semplice", pdfPath("b.pdf"))
+	if e != nil || image || !strings.HasPrefix(content, "Test Signer\n") {
+		t.Fatal("plain appearance", e, content)
 	}
 }
 func TestAppearanceRestrictedPerProfile(t *testing.T) {

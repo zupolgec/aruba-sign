@@ -42,8 +42,8 @@ func testPDFPages(n int) []byte {
 	return b.Bytes()
 }
 
-// recordPAdES captures every pdfsignatureV2 request and the OTP of every call.
-func recordPAdES(c *CLI, f *fakeAruba, sent *[]Element, otps *[]string) {
+// recordPAdES captures the OTP of every call.
+func recordPAdES(c *CLI, f *fakeAruba, otps *[]string) {
 	c.clientFactory = func(string) (*SOAPClient, error) {
 		return &SOAPClient{Endpoint: DefaultEndpoint, HTTP: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			b, _ := io.ReadAll(req.Body)
@@ -52,9 +52,6 @@ func recordPAdES(c *CLI, f *fakeAruba, sent *[]Element, otps *[]string) {
 			xml.Unmarshal(b, &env)
 			if code := env.value("otpPwd"); code != "" && otps != nil {
 				*otps = append(*otps, code)
-			}
-			if ops := env.find("pdfsignatureV2"); len(ops) == 1 && sent != nil {
-				*sent = append(*sent, ops[0])
 			}
 			return f.roundtrip(req)
 		})}}, nil
@@ -80,9 +77,8 @@ func writePlacementFixture(t *testing.T, dir string) (plan, a, b string) {
 func TestPlacementsSignEachFileAtItsPositionInOneSession(t *testing.T) {
 	c, f, dir := integrationCLI(t)
 	plan, a, b := writePlacementFixture(t, dir)
-	var sent []Element
 	var otps []string
-	recordPAdES(c, f, &sent, &otps)
+	recordPAdES(c, f, &otps)
 	if e := executeOperation(c, "sign", "--format", "pades", "--placements", plan, a, b); e != nil {
 		t.Fatal(safeError(e))
 	}
@@ -90,18 +86,19 @@ func TestPlacementsSignEachFileAtItsPositionInOneSession(t *testing.T) {
 	for _, code := range otps {
 		distinct[code] = true
 	}
-	if f.calls["opensession"] != 1 || f.calls["pdfsignatureV2"] != 2 || len(distinct) != 1 {
+	if f.calls["opensession"] != 1 || f.calls["pkcs7signhash"] != 2 || len(distinct) != 1 {
 		t.Fatal("one session and one OTP expected", f.calls, len(distinct))
 	}
-	want := [][5]string{{"3", "340", "520", "510", "568"}, {"1", "316", "71", "486", "119"}}
-	for i, op := range sent {
-		app := op.find("Apparence")
-		if len(app) != 1 {
-			t.Fatal("no appearance for file", i)
-		}
-		got := [5]string{app[0].value("page"), app[0].value("leftx"), app[0].value("lefty"), app[0].value("rightx"), app[0].value("righty")}
-		if got != want[i] {
-			t.Fatalf("file %d placed at %v, want %v", i, got, want[i])
+	for i, want := range []struct {
+		path string
+		page int
+		rect [4]float64
+	}{{a, 3, [4]float64{340, 520, 510, 568}}, {b, 1, [4]float64{316, 71, 486, 119}}} {
+		r, _ := signedOutput(t, filepath.Dir(want.path), strings.TrimSuffix(filepath.Base(want.path), ".pdf")+".signed.pdf")
+		rect := widgetOn(t, r, want.page).Key("Rect")
+		got := [4]float64{rect.Index(0).Float64(), rect.Index(1).Float64(), rect.Index(2).Float64(), rect.Index(3).Float64()}
+		if got != want.rect {
+			t.Fatalf("file %d placed at %v, want %v", i, got, want.rect)
 		}
 	}
 	var report Report

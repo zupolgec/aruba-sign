@@ -155,5 +155,18 @@
         "dependency-licenses/golang.org_x_text-LICENSE"
       ]
     }
+  ],
+  "assets": [
+    {
+      "name": "Lato Regular",
+      "version": "2.0 (google/fonts ofl/lato)",
+      "path": "internal/app/fonts/Lato-Regular.ttf",
+      "sha256": "d636e4683231f931eda222d588e944d082bfd3bdba02f928bee461c0f185b251",
+      "licenses": [
+        "../internal/app/fonts/Lato-OFL.txt"
+      ],
+      "license": "OFL-1.1",
+      "use": "embedded as a subset in visible PAdES signatures"
+    }
   ]
 }

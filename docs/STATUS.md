@@ -52,6 +52,66 @@ WSDL; la causa è dedotta dagli orari. Dalla 0.1.1-dev la CLI attende la finestr
 successiva (test `TestOTPWindowNotReusedAcrossInvocations`, che riproduce il
 riuso senza la protezione) e `--placements` evita i comandi multipli.
 
+## PAdES assemblato in locale (23 novembre 2026)
+
+Dopo il difetto descritto sotto, la CLI non usa più `pdfsignatureV2`: scrive da sé la
+revisione di firma (campo, widget, aspetto con immagine e Helvetica, ByteRange,
+spazio di 16 KB per il CMS) e chiede ad Aruba solo `pkcs7signhash` sull'impronta
+SHA-256, con `excludeSigningTime=true`. Una sola chiamata di firma per documento;
+un CMS troppo grande, non detached o su un'impronta diversa fa fallire l'emissione
+senza ripetere la firma. Revisioni con xref a tabella o a stream; `/Info`, `/ID`
+iniziale e tutto il resto del documento restano intatti.
+
+Prova live con profilo personale su PDF sintetico Chrome headless:
+- `requiredmark=true` → rifiuto `0001` (Generic error), nessuna firma emessa;
+- `requiredmark=false` → CMS in BER (lunghezze indefinite), convertito in DER: il
+  primo tentativo lo scartava senza conservarlo, ora è gestito con test;
+- terzo tentativo pubblicato: firma valida, marca ArubaPEC TSA EQ A aggiunta
+  dall'account, CMS con contentType, messageDigest, signingCertificateV2, senza
+  signing-time; nessuna revisione dopo la firma (`latest_revision_covered: passed`);
+  qpdf e poppler (`pdfsig`) senza errori.
+
+Revisione indipendente (due revisori, PDF sintetici): corretti riferimenti
+non risolvibili riscritti come `null` (file ibridi, `/Size` troppo basso), pagine
+trovate con `/Type` e `/Count` inesatti, array `/Annots` condiviso fra pagine,
+numeri reali arrotondati negli oggetti riscritti, chiavi duplicate, nomi di campo,
+caratteri fuori WinAnsi, riquadri fuori dalla CropBox o troppo piccoli, pagine
+ruotate e immagini danneggiate scoperte solo dopo le credenziali, CMS validato dopo
+la normalizzazione, eccezione `/Info` legata al numero esatto dell'oggetto. Ogni
+caso ha un test; prima della chiamata remota la revisione preparata viene riletta.
+Spazio per il CMS portato a 32 KB; immagine ridotta a 300 dpi del riquadro.
+
+Dopo la revisione:
+- Aspetto in Lato (OFL) incorporato come sottoinsieme TrueType CID con ToUnicode e
+  CIDSet; immagine sempre opaca su bianco (niente SMask). Glifi verificati con
+  fontTools; poppler li rende incorporati.
+- Pagine ruotate: aspetto dritto per chi legge tramite `/Matrix` del form.
+- DSS aggiunto dalla CLI dopo la firma: catene del firmatario e della TSA (emittenti
+  mancanti dall'AIA), OCSP verificato o CRL. Senza dati di revoca del firmatario il
+  file resta B-T con avviso in `warnings`.
+- Prova live del 23 novembre 2026 su PDF/A-2b sintetico (Ghostscript), profilo
+  personale: firma valida, marca ArubaPEC, DSS con 4 certificati e 2 OCSP, `/Info`,
+  XMP e OutputIntent intatti, Lato incorporato.
+- Non verificato con veraPDF: l'installer Java scaricato non è stato eseguito
+  (permesso negato nella sessione). La conformità PDF/A va confermata con veraPDF.
+
+## Revisione DSS rifiutata dopo firma PAdES (23 novembre 2026)
+
+Firme PAdES visibili valide venivano rifiutate con `latest_revision_covered: failed`.
+Riprodotto con il profilo personale su un PDF sintetico di Chrome headless (output
+in `test-output/go-live/info-collision.signed.pdf.unverified`, locale): Aruba ora
+riscrive il trailer della revisione firmata con `/Info N 0 R`, dove N è il `/Size`
+di quella revisione e l'oggetto non viene scritto; la revisione DSS successiva
+assegna lo stesso numero al dizionario `/DR` dell'AcroForm. Il documento firmato
+perde quindi i metadati Info (titolo incluso) e alla fine `/Info` punta alle risorse
+del modulo. Fino al 20/11 Aruba lasciava `/Info 1 0 R` invariato.
+
+La verifica accetta solo questa forma: Info inesistente nella revisione firmata,
+Info finale identico all'oggetto `/DR` già ammesso, con sole chiavi di risorse.
+Qualunque altro cambio di Info resta rifiutato. Per i rifiuti la verifica ora
+indica i byte dopo l'ultima firma e il primo punto di differenza (percorso, chiavi
+aggiunte `+` o tolte `-`, mai i valori).
+
 ## Test automatici
 
 `go test ./... -race` e `go vet ./...`. PKI temporanee generate nei test; vault
@@ -104,8 +164,9 @@ simulato, SOAP e TSA simulati; nessuna operazione reale implicita.
 - TSD: un documento incorporato e una prova RFC 5544; niente dataURI, metadati,
   Evidence Record o rinnovi concatenati. CMS: CAdES attached; formati avanzati e
   attributi non supportati falliscono, senza conversione implicita.
-- `sign`/`cosign` inviano l'intero documento ad ARSS; controfirma firma soltanto
-  l'hash degli attributi CMS. `hash_only` generale non implementato.
+- `sign`/`cosign` CAdES inviano l'intero documento ad ARSS. PAdES è assemblato in
+  locale e invia solo l'impronta SHA-256 (`pkcs7signhash`); controfirma firma
+  soltanto l'hash degli attributi CMS. `hash_only` generale non implementato.
 - Batch seriale con sessione; metodi SOAP `_multiple` non usati. Le capacità
   dell'account non sono dedotte dal WSDL. Nessun retry automatico o resume automatico.
 - 1Password provato live su macOS. Vault nativo provato con simulazione e lettura

@@ -39,7 +39,7 @@ documentare la lacuna e rivalutare un motore Python esplicito prima della releas
 |---|---|---|
 | Login e certificato | `doctor`, profilo 1Password personale | Provato live |
 | CAdES batch | Tre file sintetici, una sessione; OpenSSL e contenuto identico | Provato live |
-| PAdES e marca | PDF sintetico; ByteRange e OpenSSL; revisione DSS finale confrontata | Provato live per integrità |
+| PAdES e marca | PDF assemblato in locale, solo l'impronta firmata da ARSS; ByteRange, qpdf, poppler e OpenSSL | Provato live (23/11/2026) |
 | Cosign CAdES/PAdES | Due firmatari e conservazione firme/marche | Provato live |
 | Controfirma selettiva | Due firme, controfirmata solo la prima; `signhash` + CMS locale | Provato live |
 | TSR/TSD/DocTimeStamp | TSA RFC 3161 pubblica di test; documento semplice e p7m | Provato live; non prova qualificazione TSA |
@@ -60,13 +60,15 @@ La presenza di un token non dimostra da sola né fiducia nella TSA né validità
 
 - CAdES attached `.p7m` per qualunque contenuto binario; nessuna conversione del file.
 - PAdES per PDF: firma invisibile come default; firma visibile con `--rect`, `--page`,
-  `--text`, `--image` e aspetti con nome per profilo (`--appearance`), resa identica
-  all'app Aruba Sign (provata live su documenti sintetici). In un batch,
+  `--text`, `--image` e aspetti con nome per profilo (`--appearance`), impostazione
+  dell'app Aruba Sign, disegnata dalla CLI (provata live su documenti sintetici). In un batch,
   `--placements piano.json` assegna pagina e riquadro a ogni file con una sola
   sessione e un solo OTP.
 - Una invocazione accetta più file; un formato esplicito per batch. `pades` rifiuta
   input non PDF prima di acquisire OTP. Nessuna conversione automatica DOCX/PDF.
-- Profilo obiettivo B-B o B-T. I nomi Aruba BES/BASIC/LTV non sono automaticamente
+- PAdES: obiettivo B-LT (firma, marca e DSS con catene e OCSP/CRL aggiunti dalla
+  CLI), ripiego dichiarato a B-T se i dati di revoca non sono raggiungibili.
+- CAdES: profilo obiettivo B-B o B-T. I nomi Aruba BES/BASIC/LTV non sono automaticamente
   equivalenti ai livelli Baseline ETSI: il livello dichiarato deriva dai controlli
   sul risultato. B-LT/B-LTA sono un'estensione separata, mai sinonimi di "con marca".
 - File già firmati non devono ricevere accidentalmente una firma annidata. `sign`
@@ -287,7 +289,8 @@ Interfacce separate: `CredentialProvider`, `OTPProvider`, `RemoteSigner`, `Times
 il modulo documenti non deve sapere come il vault conserva i segreti.
 
 ARSS SOAP iniziale: endpoint HTTPS verificato; `listCert`, `pkcs7signV2`,
-`pdfsignatureV2`, `addpkcs7sign`, metodi `_multiple`, `opensession`/`closesession`,
+`pkcs7signhash` (PAdES: il PDF è scritto in locale, ARSS firma solo l'impronta),
+`signhash`, `addpkcs7sign`, metodi `_multiple`, `opensession`/`closesession`,
 `tsr`/`tsd`, `updateSignature`. Mappatura basata sullo snapshot del WSDL, non su nomi
 inventati. Il namespace è `http://arubasignservice.arubapec.it/`; HTTP nel namespace
 XML non indica un trasporto non cifrato.

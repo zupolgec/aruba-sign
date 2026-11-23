@@ -26,6 +26,14 @@ type CLI struct {
 	emitted                        bool
 	clientFactory                  func(string) (*SOAPClient, error)
 	tsaFactory                     func(Profile, Credentials) *TSAClient
+	revocationFetch                fetchFunc
+}
+
+func (c *CLI) fetcher() fetchFunc {
+	if c.revocationFetch != nil {
+		return c.revocationFetch
+	}
+	return publicFetch
 }
 
 func (c *CLI) soap(endpoint string) (*SOAPClient, error) {
@@ -45,6 +53,7 @@ type FileResult struct {
 	Verification *Verification `json:"verification,omitempty"`
 	Error        string        `json:"error,omitempty"`
 	ErrorKind    string        `json:"error_kind,omitempty"`
+	Warnings     []string      `json:"warnings,omitempty"`
 }
 type Report struct {
 	SchemaVersion int          `json:"schema_version"`

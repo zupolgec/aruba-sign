@@ -43,7 +43,9 @@ Never ask for passwords, OTP codes or seeds in chat.
 - **No automatic retries.** After a real sign/cosign/countersign/timestamp that did not
   exit 0, never run it again on your own: Aruba may already have signed even when the
   exit is 2 or 5 (e.g. publish or local check failed after signing) or 7. Report the
-  per-file `results[]` (outcome, error, error_kind) and let the user decide. Files with
+  per-file `results[]` (outcome, error, error_kind) and let the user decide. A
+  completed PAdES result may carry `warnings` (e.g. validation data for long-term
+  verification not reachable): the file is signed and timestamped; mention them. Files with
   outcome `not_attempted` were never sent.
 - Many files: always one batch command (one session, one OTP), never a loop of
   separate commands. Aruba refuses an OTP already used (code 0004); the CLI waits for

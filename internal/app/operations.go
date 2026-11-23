@@ -353,7 +353,11 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 			if e == nil {
 				switch operation {
 				case "sign", "cosign":
-					output, e = client.Sign(ctx, in.Data, creds, cert.ID, otp, session, format, operation == "cosign", withAppText(appearances[index], cert.Cert))
+					if format == "pades" {
+						output, result.Warnings, e = localPAdES(ctx, client, in.Data, creds, cert, otp, session, withAppText(appearances[index], cert.Cert), c.fetcher())
+					} else {
+						output, e = client.Sign(ctx, in.Data, creds, cert.ID, otp, session, operation == "cosign")
+					}
 				case "countersign":
 					var mark TokenMaker
 					if tsa != nil {
@@ -687,6 +691,27 @@ func withAppText(a *Appearance, cert *x509.Certificate) *Appearance {
 	}
 	filled.Text = appText(first, time.Now())
 	return &filled
+}
+
+// localPAdES writes the signature revision locally and has Aruba sign only
+// its digest: exactly one remote signing call, never repeated. Validation
+// data (DSS) follow when they can be gathered.
+func localPAdES(ctx context.Context, client *SOAPClient, data []byte, creds Credentials, cert Certificate, otp, session string, a *Appearance, fetch fetchFunc) ([]byte, []string, error) {
+	p, e := preparePAdES(data, a, holderName(cert.Cert), time.Now())
+	if e != nil {
+		return nil, nil, e
+	}
+	cms, e := client.SignPKCS7Hash(ctx, p.digest, creds, cert.ID, otp, session)
+	if e != nil {
+		return nil, nil, e
+	}
+	out, e := p.embed(cms)
+	if e != nil {
+		return nil, nil, e
+	}
+	der, _, _ := normaliseBER(cms, 0, 0)
+	out, notes := addDSS(ctx, out, der, fetch)
+	return out, notes, nil
 }
 
 // maxClockSkew is the drift beyond which the visible time, signingTime and OTP become unreliable.

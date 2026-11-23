@@ -216,23 +216,29 @@ func (s *SOAPClient) Close(ctx context.Context, c Credentials, id string) {
 func signParams(data []byte, c Credentials, certID, otp, session string) Element {
 	return el("SignRequestV2", "", el("binaryinput", base64.StdEncoding.EncodeToString(data)), el("certID", certID), ident("identity", c, otp), el("requiredmark", "false"), el("session_id", session), el("transport", "BYNARYNET"))
 }
-func (s *SOAPClient) Sign(ctx context.Context, data []byte, c Credentials, certID, otp, session, format string, cosign bool, appearance *Appearance) ([]byte, error) {
+
+// Sign produces CAdES envelopes remotely. PAdES is assembled locally and
+// only its digest is signed, with SignPKCS7Hash.
+func (s *SOAPClient) Sign(ctx context.Context, data []byte, c Credentials, certID, otp, session string, cosign bool) ([]byte, error) {
 	op := "pkcs7signV2"
-	params := []Element{signParams(data, c, certID, otp, session)}
-	if format == "pades" {
-		op = "pdfsignatureV2"
-		if appearance != nil {
-			params = append(params, appearance.element())
-		}
-		params = append(params, el("pdfprofile", "PADESBES"))
+	params := []Element{signParams(data, c, certID, otp, session), el("detached", "false")}
+	if cosign {
+		op = "addpkcs7sign"
 	} else {
-		params = append(params, el("detached", "false"))
-		if cosign {
-			op = "addpkcs7sign"
-		} else {
-			params = append(params, el("returnder", "true"))
-		}
+		params = append(params, el("returnder", "true"))
 	}
+	return s.binaryOutput(ctx, op, params...)
+}
+
+// SignPKCS7Hash asks for a detached CMS over a SHA-256 digest computed
+// locally, without signing-time (the PDF carries /M). The signature
+// timestamp comes from the account configuration: requiredmark=true is
+// answered with "Generic error" (verified live on 23 November 2026), so the
+// caller checks the mark in the result instead.
+func (s *SOAPClient) SignPKCS7Hash(ctx context.Context, digest []byte, c Credentials, certID, otp, session string) ([]byte, error) {
+	return s.binaryOutput(ctx, "pkcs7signhash", signParams(digest, c, certID, otp, session), el("countersignature", "false"), el("excludeSigningTime", "true"))
+}
+func (s *SOAPClient) binaryOutput(ctx context.Context, op string, params ...Element) ([]byte, error) {
 	r, e := s.Call(ctx, op, params...)
 	if e != nil {
 		return nil, e

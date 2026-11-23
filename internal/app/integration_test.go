@@ -6,10 +6,11 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -17,8 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/digitorus/pdf"
-	pdfsign "github.com/digitorus/pdfsign/sign"
 	"github.com/zalando/go-keyring"
 )
 
@@ -29,6 +28,7 @@ type fakeAruba struct {
 	calls             map[string]int
 	signCalls, failAt int
 	serverOffset      time.Duration
+	cmsDefect         string // pkcs7signhash: "oversize" or "digest"
 }
 
 func (f *fakeAruba) client() *SOAPClient {
@@ -76,6 +76,30 @@ func (f *fakeAruba) roundtrip(req *http.Request) (*http.Response, error) {
 		}
 		var output []byte
 		switch op.XMLName.Local {
+		case "pkcs7signhash":
+			// Like the live service: requiredmark=true is refused, and the
+			// account adds the signature timestamp on its own.
+			if len(content) != 32 || op.value("excludeSigningTime") != "true" || op.value("countersignature") != "false" || op.value("requiredmark") != "false" {
+				f.t.Fatal("pkcs7signhash request")
+			}
+			mark := TokenMaker(f.tsa.Token)
+			switch f.cmsDefect {
+			case "digest":
+				content = make([]byte, 32)
+			case "oversize":
+				mark = nil
+			}
+			output = detachedCMS(f.t, content, f.signer, mark)
+			if f.cmsDefect == "ber" {
+				output = toIndefinite(f.t, output)
+			}
+			if f.cmsDefect == "oversize" {
+				// Well-formed, but beyond the space reserved in the PDF.
+				sd, _ := parseCMS(output)
+				filler, _ := asn1.Marshal(make([]byte, 40000))
+				sd.Signers[0].Unsigned = append(sd.Signers[0].Unsigned, rawAttr(asn1.ObjectIdentifier{1, 2, 3, 4, 5}, filler))
+				output, _ = encodeCMS(sd)
+			}
 		case "pkcs7signV2":
 			output = signCMS(f.t, content, f.signer)
 			output, e = addCMSTimestamp(req.Context(), output, "all", f.tsa.Token)
@@ -93,17 +117,6 @@ func (f *fakeAruba) roundtrip(req *http.Request) (*http.Response, error) {
 			sd.Signers = append(sd.Signers, newSD.Signers...)
 			appendCertificate(&sd, f.signer.Cert)
 			output, e = encodeCMS(sd)
-		case "pdfsignatureV2":
-			r, e := pdf.NewReader(bytes.NewReader(content), int64(len(content)))
-			if e != nil {
-				f.t.Fatal(e)
-			}
-			var out bytes.Buffer
-			e = pdfsign.Sign(bytes.NewReader(content), &out, r, int64(len(content)), pdfsign.SignData{Certificate: f.signer.Cert, Signer: f.signer.Key, DigestAlgorithm: crypto.SHA256, CertificateChains: [][]*x509.Certificate{{f.signer.Cert, f.signer.Root}}, Signature: pdfsign.SignDataSignature{CertType: pdfsign.ApprovalSignature}})
-			if e != nil {
-				f.t.Fatal(e)
-			}
-			output = out.Bytes()
 		default:
 			f.t.Fatalf("unexpected operation %s", op.XMLName.Local)
 		}
@@ -131,7 +144,11 @@ func integrationCLI(t *testing.T) (*CLI, *fakeAruba, string) {
 		t.Fatal(e)
 	}
 	f := &fakeAruba{t: t, signer: pki(t, false), tsa: mockTSA(t, pki(t, true)), calls: map[string]int{}}
-	c := &CLI{ConfigPath: path, JSON: true, Out: &bytes.Buffer{}, Err: &bytes.Buffer{}, clientFactory: func(string) (*SOAPClient, error) { return f.client(), nil }}
+	c := &CLI{ConfigPath: path, JSON: true, Out: &bytes.Buffer{}, Err: &bytes.Buffer{}, clientFactory: func(string) (*SOAPClient, error) { return f.client(), nil },
+		// Tests never reach the network for validation data.
+		revocationFetch: func(context.Context, string, string, []byte, string) ([]byte, error) {
+			return nil, fmt.Errorf("offline")
+		}}
 	return c, f, dir
 }
 func executeOperation(c *CLI, op string, args ...string) error {
