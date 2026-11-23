@@ -193,9 +193,8 @@ func components(g []byte) []uint16 {
 }
 
 // subset returns a font program keeping glyph numbers unchanged, with the
-// outlines of the used glyphs (and their components) only, and the glyphs it
-// contains.
-func (f *trueType) subset(used map[uint16]bool) ([]byte, map[int]bool) {
+// outlines of the used glyphs (and their components) only.
+func (f *trueType) subset(used map[uint16]bool) []byte {
 	keep := map[int]bool{0: true}
 	var add func(gid int, depth int)
 	add = func(gid int, depth int) {
@@ -265,7 +264,7 @@ func (f *trueType) subset(used map[uint16]bool) ([]byte, map[int]bool) {
 	}
 	font := out.Bytes()
 	binary.BigEndian.PutUint32(font[headAt+8:], 0xB1B0AFBA-tableSum(font))
-	return font, keep
+	return font
 }
 
 func tableSum(b []byte) uint32 {
@@ -300,21 +299,16 @@ func (w *pdfUpdate) embedFont(f *trueType, used map[uint16]rune) uint32 {
 	}
 	name := string(tag) + "+Lato-Regular"
 
-	program, kept := f.subset(set)
+	program := f.subset(set)
 	fileID := w.alloc()
 	w.stream(fileID, fmt.Sprintf("/Length1 %d /Filter /FlateDecode", len(program)), deflate(program))
 
-	// The CIDSet lists exactly the glyphs with outline data in the program:
-	// components included, empty glyphs such as space left out.
-	maxGid := 0
-	for g := range kept {
-		maxGid = max(maxGid, g)
-	}
-	cidSet := make([]byte, maxGid/8+1)
-	for g := range kept {
-		if len(f.glyphData(g)) > 0 {
-			cidSet[g/8] |= 0x80 >> (g % 8)
-		}
+	// The subset keeps every glyph number (unused ones are empty), so every
+	// CID below numGlyphs is present in the program and the CIDSet lists
+	// them all, as veraPDF requires for PDF/A-1 and PDF/A-2.
+	cidSet := make([]byte, (f.numGlyphs+7)/8)
+	for g := 0; g < f.numGlyphs; g++ {
+		cidSet[g/8] |= 0x80 >> (g % 8)
 	}
 	setID := w.alloc()
 	w.stream(setID, "/Filter /FlateDecode", deflate(cidSet))
