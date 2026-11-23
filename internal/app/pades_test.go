@@ -205,8 +205,8 @@ func TestLocalVisiblePAdES(t *testing.T) {
 		t.Fatalf("appearance text %q", lines)
 	}
 	im := ap.Key("Resources").Key("XObject").Key("Im1")
-	if im.Key("Subtype").Name() != "Image" || im.Key("Width").Int64() != 4 || !im.Key("SMask").IsNull() {
-		t.Fatal("logo must be embedded opaque", im)
+	if im.Key("Subtype").Name() != "Image" || im.Key("Width").Int64() != 4 || im.Key("SMask").Key("Subtype").Name() != "Image" {
+		t.Fatal("logo transparency must be kept outside PDF/A-1", im)
 	}
 	font := ap.Key("Resources").Key("Font").Key("F1")
 	cid := font.Key("DescendantFonts").Index(0)
@@ -702,5 +702,31 @@ func TestLocalPAdESCIDSetCoversComposites(t *testing.T) {
 	}
 	if composites == 0 {
 		t.Fatal("test text should use composite glyphs")
+	}
+}
+
+// pdfaDocument declares PDF/A conformance in its XMP metadata.
+func pdfaDocument(part string) []byte {
+	xmp := `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="` + part + `" pdfaid:conformance="B"/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>`
+	return buildPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>",
+		fmt.Sprintf("<< /Type /Metadata /Subtype /XML /Length %d >>\nstream\n%s\nendstream", len(xmp), xmp),
+	}, 0)
+}
+
+// PDF/A-1 forbids soft masks: there, and only there, the logo is flattened
+// on white.
+func TestLocalPAdESFlattensLogoOnlyForPDFA1(t *testing.T) {
+	dir := t.TempDir()
+	logo := filepath.Join(dir, "logo.png")
+	os.WriteFile(logo, alphaPNG(t), 0600)
+	for part, flat := range map[string]bool{"1": true, "2": false, "3": false} {
+		r, _ := mustSign(t, pdfaDocument(part), "--rect", "50,60,250,110", "--image", logo)
+		im := widgetOn(t, r, 1).Key("AP").Key("N").Key("Resources").Key("XObject").Key("Im1")
+		if im.Key("SMask").IsNull() != flat {
+			t.Fatalf("PDF/A-%s: soft mask present %v", part, !im.Key("SMask").IsNull())
+		}
 	}
 }

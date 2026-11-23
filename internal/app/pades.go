@@ -13,6 +13,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	_ "image/png"
+	"io"
 	"math"
 	"regexp"
 	"slices"
@@ -46,6 +47,8 @@ type pdfUpdate struct {
 	next    uint32
 	offsets map[uint32]int
 	gens    map[uint32]uint16
+	// flatten draws images opaque on white: PDF/A-1 forbids soft masks.
+	flatten bool
 }
 
 func (w *pdfUpdate) alloc() uint32 {
@@ -114,7 +117,7 @@ func preparePAdES(input []byte, a *Appearance, signer string, at time.Time) (p p
 	if !ok {
 		return p, fail(2, "pdf", "rotazione della pagina non valida")
 	}
-	w := &pdfUpdate{next: uint32(max(size, highestObject(input)+1)), offsets: map[uint32]int{}, gens: map[uint32]uint16{}}
+	w := &pdfUpdate{next: uint32(max(size, highestObject(input)+1)), offsets: map[uint32]int{}, gens: map[uint32]uint16{}, flatten: pdfaPart(root) == 1}
 	w.buf.Write(input)
 	if !bytes.HasSuffix(input, []byte("\n")) && !bytes.HasSuffix(input, []byte("\r")) {
 		w.buf.WriteByte('\n')
@@ -518,9 +521,9 @@ const minTextSize = 4.0
 // and a 512 px logo in a 50 pt box shrinks to about 210 px.
 const imageDPI = 300
 
-// image embeds the picture scaled to what a box of side points can show,
-// always opaque (PDF/A-1 forbids soft masks): transparency is flattened on
-// white. JPEG sources stay JPEG; other images are stored losslessly.
+// image embeds the picture scaled to what a box of side points can show.
+// Transparency is kept as a soft mask, except in PDF/A-1 documents where it
+// is flattened on white. JPEG sources stay JPEG; other images are lossless.
 func (w *pdfUpdate) image(data []byte, side float64) (uint32, int, int, error) {
 	cfg, format, e := image.DecodeConfig(bytes.NewReader(data))
 	if e != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > maxImagePixels {
@@ -542,14 +545,25 @@ func (w *pdfUpdate) image(data []byte, side float64) (uint32, int, int, error) {
 	}
 	scaled := shrink(img, target)
 	b := scaled.Bounds()
+	transparent := false
+	for i := 3; i < len(scaled.Pix); i += 4 {
+		transparent = transparent || scaled.Pix[i] != 255
+	}
+	keepAlpha := transparent && !w.flatten
 	rgb := make([]byte, 0, b.Dx()*b.Dy()*3)
+	alpha := make([]byte, 0, b.Dx()*b.Dy())
 	for i := 0; i < len(scaled.Pix); i += 4 {
 		a := uint32(scaled.Pix[i+3])
+		alpha = append(alpha, uint8(a))
 		for c := 0; c < 3; c++ {
-			rgb = append(rgb, uint8((uint32(scaled.Pix[i+c])*a+255*(255-a))/255))
+			if keepAlpha {
+				rgb = append(rgb, scaled.Pix[i+c])
+			} else {
+				rgb = append(rgb, uint8((uint32(scaled.Pix[i+c])*a+255*(255-a))/255))
+			}
 		}
 	}
-	if format == "jpeg" {
+	if format == "jpeg" && !keepAlpha {
 		var jpg bytes.Buffer
 		opaque := image.NewRGBA(b)
 		for i, j := 0, 0; i < len(rgb); i, j = i+3, j+4 {
@@ -561,9 +575,36 @@ func (w *pdfUpdate) image(data []byte, side float64) (uint32, int, int, error) {
 		w.stream(id, fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", b.Dx(), b.Dy()), jpg.Bytes())
 		return id, b.Dx(), b.Dy(), nil
 	}
-	w.stream(id, fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode", b.Dx(), b.Dy()), deflate(rgb))
+	mask := ""
+	if keepAlpha {
+		maskID := w.alloc()
+		w.stream(maskID, fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode", b.Dx(), b.Dy()), deflate(alpha))
+		mask = fmt.Sprintf(" /SMask %d 0 R", maskID)
+	}
+	w.stream(id, fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode%s", b.Dx(), b.Dy(), mask), deflate(rgb))
 	return id, b.Dx(), b.Dy(), nil
 }
+
+// pdfaPart is the PDF/A part declared in the document XMP metadata, 0 if
+// none or unreadable.
+func pdfaPart(root pdf.Value) int {
+	md := root.Key("Metadata")
+	if md.Kind() != pdf.Stream {
+		return 0
+	}
+	rc := md.Reader()
+	defer rc.Close()
+	xmp, e := io.ReadAll(io.LimitReader(rc, 4<<20))
+	if e != nil {
+		return 0
+	}
+	if m := pdfaPartPattern.FindSubmatch(xmp); m != nil {
+		return int(m[1][0] - '0')
+	}
+	return 0
+}
+
+var pdfaPartPattern = regexp.MustCompile(`pdfaid:part(?:\s*=\s*["']|>)\s*([1-4])`)
 
 // maxImagePixels bounds decoding work for a 1 MB image file.
 const maxImagePixels = 16_000_000
