@@ -1410,6 +1410,32 @@ func (v Value) KeyIsRef(key string) bool {
 	return ref
 }
 
+// KeyRef returns the object number and generation of the dictionary or
+// stream entry key when it is an indirect reference, resolvable or not.
+func (v Value) KeyRef(key string) (uint32, uint16, bool) {
+	x, ok := v.data.(dict)
+	if !ok {
+		strm, ok := v.data.(stream)
+		if !ok {
+			return 0, 0, false
+		}
+		x = strm.hdr
+	}
+	p, ref := x[name(key)].(objptr)
+	return p.id, p.gen, ref
+}
+
+// IndexRef returns the object number and generation of array element i
+// when it is an indirect reference, resolvable or not.
+func (v Value) IndexRef(i int) (uint32, uint16, bool) {
+	x, ok := v.data.(array)
+	if !ok || i < 0 || i >= len(x) {
+		return 0, 0, false
+	}
+	p, ref := x[i].(objptr)
+	return p.id, p.gen, ref
+}
+
 // IndexIsRef reports whether array element i is an indirect reference.
 func (v Value) IndexIsRef(i int) bool {
 	x, ok := v.data.(array)

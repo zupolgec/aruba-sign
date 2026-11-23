@@ -23,6 +23,9 @@ The import path/API stays unchanged for pdfsign. Local changes:
 - read.go: added `Value.RawReader` (stream bytes as stored, no filters).
 - read.go: added `Value.KeyIsRef` and `Value.IndexIsRef` (new API, used by the
   revision comparison to memoize only indirect objects).
+- read.go: added `Value.KeyRef` and `Value.IndexRef` (new API): object number and
+  generation of an indirect reference even when it cannot be resolved, so the
+  PAdES writer copies references exactly instead of turning them into null.
 
 The library uses panic for parsing errors; callers must recover at their public
 PDF boundaries. These limits turn the reviewed stack-overflow case into a normal

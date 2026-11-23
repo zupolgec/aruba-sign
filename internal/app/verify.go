@@ -648,6 +648,11 @@ func verifyPDF(ctx context.Context, data []byte, opts VerifyOptions) (Verificati
 			r.Warnings = append(r.Warnings, "revisione finale non firmata: verificata equivalenza del documento salvo dati DSS")
 		} else {
 			r.Checks["latest_revision_covered"] = Failed
+			reason := "differenze non classificate"
+			if e != nil {
+				reason = e.Error()
+			}
+			r.Warnings = append(r.Warnings, "revisione finale non firmata rifiutata ("+strconv.FormatInt(int64(len(data))-latest, 10)+" byte dopo l'ultima firma): "+reason)
 		}
 	} else {
 		r.Checks["latest_revision_covered"] = Passed

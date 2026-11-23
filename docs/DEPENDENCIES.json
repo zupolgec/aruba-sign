@@ -15,14 +15,14 @@
       "patches": "../third_party/pdf/PATCHES.md",
       "local_files_sha256": {
         "LICENSE": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067",
-        "PATCHES.md": "4c5f2fd31978b97233eb35602cff3753c705c878bb83ef396eceaa79414520bc",
+        "PATCHES.md": "dd9447f4527cadaa6e641e6dcb5bd67616c048bd481b116d0371ce366c02db5a",
         "README.md": "24159aa1d270d13dab1cc4a3eef0add0fb06d8242164457f6382e0799f41a788",
         "go.mod": "6f8095fb75b5985734b4e51c2497d8e36504402891b66bb261478abcc4bc080f",
         "lex.go": "11953639b81772d4a1c1dd59f9485c9204fb10691a7ac79e6bbea3b0c807f877",
         "name.go": "80c3e58605f1bfe09d9bc383decb4d56d95a55379eed34cf0fdecd97ba377755",
         "page.go": "9cc1adb82b5afa8621e373566147a0d2619b4e849ad91792cb966003ae6a2ebf",
         "ps.go": "b681997ca7ef36883411f65949e77bc953e322edee736e45277973c0c4498f9b",
-        "read.go": "765daccf25193096f299b071d16bf609971c2d84f25900ae9d97e04a966a2d85",
+        "read.go": "8ffe9201ed51e3c678c0e0f674d8b3744e66316b502a87c2416f2244063774d1",
         "text.go": "e1aca2978958a76906a3153fece17cf3187e60a2a37a7a07894c1feaefe4a056"
       }
     },

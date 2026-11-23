@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/digitorus/pdf"
@@ -48,14 +49,14 @@ func dssOnlyUpdate(data []byte, signedEnd int64) (equal bool, err error) {
 	}
 	old, e := pdf.NewReader(bytes.NewReader(data[:signedEnd]), signedEnd)
 	if e != nil {
-		return false, nil
+		return false, fail(5, "pdf_revision", "revisione firmata non leggibile")
 	}
 	current, e := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
 	if e != nil {
-		return false, nil
+		return false, fail(5, "pdf_revision", "revisione finale non leggibile")
 	}
 	if current.Trailer().Key("Root").Key("DSS").IsNull() {
-		return false, nil
+		return false, fail(5, "pdf_revision", "revisione finale senza DSS")
 	}
 	visited := map[string]bool{}
 	budget := 100_000
@@ -69,7 +70,42 @@ func dssOnlyUpdate(data []byte, signedEnd int64) (equal bool, err error) {
 	if e != nil || !ok {
 		return false, e
 	}
+	if arubaInfoCollision(old, current, allowDefaults) {
+		return true, nil
+	}
 	return same("Info", false)
+}
+
+// arubaInfoCollision recognises a numbering defect in Aruba output: the signed
+// revision points /Info at an object it never writes, and the DSS revision
+// reuses that number for the AcroForm /DR dictionary. The signed revision then
+// has no metadata, and the final /Info is the default-resources dictionary,
+// already accepted above only when it cannot change what is drawn: no
+// document metadata is introduced after the signature.
+func arubaInfoCollision(old, current *pdf.Reader, allowDefaults bool) bool {
+	// The exact shape seen: the signed /Info is object number /Size of the
+	// signed revision (never written), and the final /Info and /DR are that
+	// same reference.
+	oldID, oldGen, ok := old.Trailer().KeyRef("Info")
+	if !allowDefaults || !ok || !old.Trailer().Key("Info").IsNull() || int64(oldID) != old.Trailer().Key("Size").Int64() {
+		return false
+	}
+	acroForm := current.Trailer().Key("Root").Key("AcroForm")
+	info := current.Trailer().Key("Info")
+	infoID, infoGen, ok1 := current.Trailer().KeyRef("Info")
+	drID, drGen, ok2 := acroForm.KeyRef("DR")
+	if !ok1 || !ok2 || infoID != oldID || infoGen != oldGen || drID != oldID || drGen != oldGen || info.Kind() != pdf.Dict {
+		return false
+	}
+	// Only resource keys: nothing a viewer could show as Title or Author.
+	for _, k := range info.Keys() {
+		switch k {
+		case "Font", "Encoding", "ColorSpace", "ExtGState", "Pattern", "Shading", "XObject", "ProcSet", "Properties":
+		default:
+			return false
+		}
+	}
+	return true
 }
 func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect, allowDefaults bool, visited map[string]bool, budget *int, depth int) (bool, error) {
 	*budget = *budget - 1
@@ -106,7 +142,7 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect, allowDefaults bool
 		}
 		ak, bk := filterKeys(a), filterKeys(b)
 		if strings.Join(ak, "\x00") != strings.Join(bk, "\x00") {
-			return false, fail(5, "pdf_revision", "struttura PDF differente: "+path)
+			return false, fail(5, "pdf_revision", "struttura PDF differente: "+path+keyChanges(ak, bk))
 		}
 		for _, k := range ak {
 			ok, e := pdfEqual(a.Key(k), b.Key(k), path+"."+k, false, a.KeyIsRef(k) && b.KeyIsRef(k), allowDefaults, visited, budget, depth+1)
@@ -128,7 +164,10 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect, allowDefaults bool
 			if len(av) > 20_000_000 || len(bv) > 20_000_000 {
 				return false, fail(5, "pdf_revision", "stream PDF troppo grande")
 			}
-			return bytes.Equal(av, bv), nil
+			if !bytes.Equal(av, bv) {
+				return false, fail(5, "pdf_revision", "stream PDF differente: "+path)
+			}
+			return true, nil
 		}
 		return true, nil
 	case pdf.Array:
@@ -136,17 +175,44 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect, allowDefaults bool
 			return false, fail(5, "pdf_revision", "struttura PDF differente: "+path)
 		}
 		for i := 0; i < a.Len(); i++ {
-			ok, e := pdfEqual(a.Index(i), b.Index(i), path, false, a.IndexIsRef(i) && b.IndexIsRef(i), allowDefaults, visited, budget, depth+1)
+			ok, e := pdfEqual(a.Index(i), b.Index(i), path+"["+strconv.Itoa(i)+"]", false, a.IndexIsRef(i) && b.IndexIsRef(i), allowDefaults, visited, budget, depth+1)
 			if e != nil || !ok {
 				return false, e
 			}
 		}
 		return true, nil
 	case pdf.String:
-		return a.RawString() == b.RawString(), nil
+		if a.RawString() != b.RawString() {
+			return false, fail(5, "pdf_revision", "valore PDF differente: "+path)
+		}
+		return true, nil
 	default:
-		return a.String() == b.String(), nil
+		if a.String() != b.String() {
+			return false, fail(5, "pdf_revision", "valore PDF differente: "+path)
+		}
+		return true, nil
 	}
+}
+
+// keyChanges names the keys added (+) and removed (-) by the later revision.
+// Only names are reported: values may hold document content.
+func keyChanges(before, after []string) string {
+	// Both lists are sorted: one merge pass, at most ten names reported.
+	var changes []string
+	i, j := 0, 0
+	for (i < len(before) || j < len(after)) && len(changes) < 10 {
+		switch {
+		case j == len(after) || i < len(before) && before[i] < after[j]:
+			changes = append(changes, "-"+before[i])
+			i++
+		case i == len(before) || after[j] < before[i]:
+			changes = append(changes, "+"+after[j])
+			j++
+		default:
+			i, j = i+1, j+1
+		}
+	}
+	return ": " + strings.Join(changes, " ")
 }
 
 // defaultsCannotRender reports whether AcroForm default DA/DR cannot change
