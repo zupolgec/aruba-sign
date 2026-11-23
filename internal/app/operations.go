@@ -17,7 +17,7 @@ import (
 func (c *CLI) operationCommand(operation string) *cobra.Command {
 	var format, mode, target, tsaName, sessionMode, manifest string
 	var all, dry, keepGoing bool
-	var otpFD, page int
+	var otpFD, credentialsFD, page int
 	var manualOTP bool
 	var rect, text, imagePath, appearanceName, placementsPath string
 	var keepUnverified bool
@@ -57,6 +57,18 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		}
 		if otpFD >= 0 && sessionMode == "per-file" && len(args) > 1 {
 			return fail(2, "otp_fd", "--otp-fd contiene un solo codice: usare session auto o OTP manuali per file")
+		}
+		useCredentialsFD := cmd.Flags().Changed("credentials-fd")
+		if useCredentialsFD {
+			if credentialsFD < 3 {
+				return fail(2, "credentials_fd", "usare un file descriptor privato >= 3")
+			}
+			if credentialsFD == otpFD {
+				return fail(2, "credentials_fd", "credenziali e OTP richiedono descriptor distinti")
+			}
+			if otpFD < 0 && !manualOTP {
+				return fail(2, "otp", "con --credentials-fd l'OTP va passato con --otp-fd o --manual-otp")
+			}
 		}
 		if tsaName != "" && (operation == "sign" || operation == "cosign") {
 			return fail(8, "tsa", "--tsa non supportato per sign/cosign: usare timestamp separatamente")
@@ -259,20 +271,33 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 			if p.DocumentTransfer == "hash_only" {
 				return fail(8, "transfer", "profilo hash_only non supportato dal backend documentale ARSS")
 			}
-			if p.Store == "none" {
+			if p.Store == "none" && p.TSAURL != "" {
 				return fail(2, "profile", "un profilo TSA pubblico non può eseguire firme personali")
 			}
-			unlock, e := profileLock(c.ConfigPath, p.Account+"|"+p.Item+"|"+p.Key)
+			if p.Store == "none" && !useCredentialsFD {
+				return fail(2, "credentials", "profilo server senza segreti: passare username e password con --credentials-fd")
+			}
+			// Credentials from a descriptor replace the stored ones: the vault
+			// is never read, and the lock belongs to the account they name.
+			account := p.Account + "|" + p.Item + "|" + p.Key
+			if useCredentialsFD {
+				if creds, e = credentialsFromFD(credentialsFD, p.Domain); e != nil {
+					return e
+				}
+				account += "|" + creds.User
+			}
+			unlock, e := profileLock(c.ConfigPath, account)
 			if e != nil {
 				return e
 			}
 			defer unlock()
-			if otpUsed, e = otpUsedPath(c.ConfigPath, p.Account+"|"+p.Item+"|"+p.Key); e != nil {
+			if otpUsed, e = otpUsedPath(c.ConfigPath, account); e != nil {
 				return e
 			}
-			creds, e = p.Load(ctx)
-			if e != nil {
-				return e
+			if !useCredentialsFD {
+				if creds, e = p.Load(ctx); e != nil {
+					return e
+				}
 			}
 			client, e = c.soap(p.Endpoint)
 			if e != nil {
@@ -481,6 +506,9 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 	f.BoolVar(&dry, "dry-run", false, "pianifica senza leggere credenziali, generare OTP o contattare servizi")
 	f.BoolVar(&keepGoing, "continue-on-error", false, "continua sugli altri file dopo un errore")
 	f.IntVar(&otpFD, "otp-fd", -1, "OTP da descriptor privato >=3, senza seed")
+	if operation != "timestamp" {
+		f.IntVar(&credentialsFD, "credentials-fd", -1, `username e password da descriptor privato >=3: {"username": ..., "password": ...}`)
+	}
 	f.BoolVar(&manualOTP, "manual-otp", false, "richiedi OTP su terminale con input nascosto")
 	if operation == "sign" || operation == "cosign" {
 		f.IntVar(&page, "page", 0, "pagina della firma visibile PAdES (default 1)")

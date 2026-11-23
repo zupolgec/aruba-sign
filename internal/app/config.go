@@ -169,7 +169,7 @@ func (p Profile) Load(ctx context.Context) (Credentials, error) {
 		if p.TSAURL != "" {
 			return c, nil
 		}
-		return c, fail(2, "config", "il provider none è riservato a TSA pubbliche")
+		return c, fail(2, "credentials", "profilo server senza segreti: le credenziali arrivano solo da --credentials-fd")
 	case "1password":
 		if p.Account == "" || p.Vault == "" || p.Item == "" {
 			return c, fail(2, "config", "mancano account, vault o item 1Password")
@@ -359,6 +359,31 @@ func generateOTP(uri string, at time.Time) (string, error) {
 		return "", fail(2, "otp", "seed TOTP non valido")
 	}
 	return code, nil
+}
+
+// credentialsFromFD reads username and password for one invocation. The OTP
+// seed is refused: it must never reach the server that passes the descriptor.
+func credentialsFromFD(fd int, domain string) (Credentials, error) {
+	var c Credentials
+	b, e := readFD(fd)
+	if e != nil {
+		return c, e
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(b, &fields) != nil {
+		return c, fail(2, "credentials", "credenziali JSON non valide")
+	}
+	if _, ok := fields["otp_uri"]; ok {
+		return c, fail(2, "credentials", "il seed OTP non si passa con le credenziali: usare --otp-fd o --manual-otp")
+	}
+	if strictJSON(b, &c) != nil || c.User == "" || c.Password == "" {
+		return Credentials{}, fail(2, "credentials", "credenziali JSON non valide: servono solo username e password")
+	}
+	c.Domain = domain
+	if c.Domain == "" {
+		c.Domain = "firma"
+	}
+	return c, nil
 }
 func readFD(fd int) ([]byte, error) {
 	if fd < 3 {

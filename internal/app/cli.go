@@ -128,7 +128,7 @@ func (c *CLI) profileCommand() *cobra.Command {
 	var p Profile
 	var fd int
 	var tsaURL string
-	add := &cobra.Command{Use: "add NAME", Args: cobra.ExactArgs(1), Short: "Aggiungi profilo 1Password o keychain", RunE: func(cmd *cobra.Command, args []string) error {
+	add := &cobra.Command{Use: "add NAME", Args: cobra.ExactArgs(1), Short: "Aggiungi profilo 1Password, keychain o senza segreti", RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		if strings.ContainsAny(name, "/\\\r\n") || name == "" {
 			return fail(2, "profile", "nome profilo non valido")
@@ -178,9 +178,11 @@ func (c *CLI) profileCommand() *cobra.Command {
 			if p.Account == "" || p.Vault == "" || p.Item == "" {
 				return fail(2, "profile", "specificare --account, --vault e --item")
 			}
-		} else if p.Store == "none" && p.TSAURL != "" {
+		} else if p.Store == "none" {
+			// A public TSA, or a server profile whose credentials arrive
+			// with each invocation through --credentials-fd.
 		} else {
-			return fail(2, "store", "usare 1password, keychain, oppure none per TSA pubbliche")
+			return fail(2, "store", "usare 1password, keychain, oppure none (TSA pubblica o profilo server senza segreti)")
 		}
 		cfg.Profiles[name] = p
 		if cfg.Default == "" {
@@ -193,7 +195,7 @@ func (c *CLI) profileCommand() *cobra.Command {
 		return nil
 	}}
 	f := add.Flags()
-	f.StringVar(&p.Store, "store", "1password", "1password, keychain, oppure none (TSA pubblica)")
+	f.StringVar(&p.Store, "store", "1password", "1password, keychain, oppure none (TSA pubblica o profilo server senza segreti)")
 	f.StringVar(&p.Account, "account", "", "account 1Password")
 	f.StringVar(&p.Vault, "vault", "", "vault 1Password")
 	f.StringVar(&p.Item, "item", "", "item 1Password")
@@ -537,6 +539,6 @@ func (c *CLI) doctorCommand() *cobra.Command {
 }
 func (c *CLI) capabilitiesCommand() *cobra.Command {
 	return &cobra.Command{Use: "capabilities", Args: cobra.NoArgs, Short: "Capacità implementate; non effettua firme di prova", RunE: func(cmd *cobra.Command, args []string) error {
-		return c.emit(map[string]any{"schema_version": 1, "version": Version, "backend": "arss-soap", "document_transfer": "full", "implemented": []string{"cades", "pades", "pades-placements", "batch", "cosign-cades", "cosign-pades", "countersign-cades", "timestamp-tsr", "timestamp-tsd", "timestamp-cades", "timestamp-pades", "inspect", "extract", "verify-integrity", "verify-trusted", "1password", "keychain", "native-totp"}, "unsupported": []string{"qualified", "hash-only-sign", "lt-lta", "pades-countersign", "pdf-semantic-revision-validation"}, "account_entitlements": "not_probed", "timestamp_off": "unsupported"})
+		return c.emit(map[string]any{"schema_version": 1, "version": Version, "backend": "arss-soap", "document_transfer": "full", "implemented": []string{"cades", "pades", "pades-placements", "batch", "cosign-cades", "cosign-pades", "countersign-cades", "timestamp-tsr", "timestamp-tsd", "timestamp-cades", "timestamp-pades", "inspect", "extract", "verify-integrity", "verify-trusted", "1password", "keychain", "native-totp", "credentials-fd"}, "unsupported": []string{"qualified", "hash-only-sign", "lt-lta", "pades-countersign", "pdf-semantic-revision-validation"}, "account_entitlements": "not_probed", "timestamp_off": "unsupported"})
 	}}
 }

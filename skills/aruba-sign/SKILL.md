@@ -35,7 +35,11 @@ Never ask for passwords, OTP codes or seeds in chat.
   Never widen the file list.
 - Never put passwords, OTP codes or seeds in argv, files, chat or logs. Credentials and
   OTP come from the configured vault (1Password `op` or the system keychain; the user
-  may need to approve in the 1Password app).
+  may need to approve in the 1Password app). A server profile (`--store none`, no
+  `--tsa-url`) has no secrets: an application passes `--credentials-fd N` (JSON
+  `{"username", "password"}`, no `otp_uri`) together with `--otp-fd M` or
+  `--manual-otp` on `sign`/`cosign`/`countersign`. That is for programs wiring private
+  descriptors, not for an agent asking the user for secrets.
 - **No automatic retries.** After a real sign/cosign/countersign/timestamp that did not
   exit 0, never run it again on your own: Aruba may already have signed even when the
   exit is 2 or 5 (e.g. publish or local check failed after signing) or 7. Report the

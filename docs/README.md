@@ -55,6 +55,27 @@ Non inserire password, seed o OTP nei comandi o nella chat. Con 1Password, `op`
 genera il codice: il seed non viene esportato. Sblocco e autorizzazione desktop
 restano necessari secondo la policy 1Password; il processo ha timeout finiti.
 
+Per un server che firma per conto dei titolari (es. un'applicazione Laravel) si
+crea un profilo senza segreti, con solo endpoint, dominio e certificato:
+`profile add server --store none --certificate ID`. Username e password arrivano a
+ogni invocazione su `--credentials-fd`, come JSON `{"username": ..., "password": ...}`,
+e l'OTP su `--otp-fd` (o `--manual-otp`):
+
+```sh
+./aruba-sign sign --profile server --credentials-fd 3 --otp-fd 4 --json a.pdf b.pdf \
+  3<credenziali.pipe 4<otp.pipe
+```
+
+Vale per `sign`, `cosign` e `countersign`. Con `--credentials-fd` i segreti salvati
+nel profilo non vengono letti (né 1Password né vault nativo) e l'OTP non viene
+generato: senza `--otp-fd` o `--manual-otp` il comando esce con codice 2 prima di
+contattare Aruba. Il descriptor è letto una sola volta e vale per tutto il batch. Il
+JSON non può contenere `otp_uri`: il seed non deve arrivare al server. Un profilo
+`--store none` senza `--tsa-url` non firma senza `--credentials-fd`. Il lock e il
+registro dell'ultimo OTP sono per username, così titolari diversi sullo stesso
+profilo non si bloccano a vicenda. `--dry-run` non legge i descriptor ma controlla
+le combinazioni di opzioni.
+
 Usare `--config PATH` per una configurazione distinta e `--profile NOME` per
 scegliere l'identità. `--certificate ID_O_SHA256` nel setup fissa il certificato;
 se la risposta contiene certificati diversi serve una selezione esplicita.
@@ -223,3 +244,8 @@ questo file". Si installa con `npx skills add zupolgec/aruba-sign -g` e usa
 Prevede prima un dry-run nello stesso formato, poi la firma dei soli file indicati
 dall'utente, senza segreti nei comandi e senza alcun nuovo tentativo automatico
 dopo una firma reale non riuscita. Va aggiornata se cambiano comandi o codici di uscita.
+
+## Integrazione in applicazioni
+
+Progetto: [app companion e integrazione web](INTEGRATION.md). Della CLI sono già
+disponibili `--credentials-fd` sulle firme e il profilo server senza segreti.

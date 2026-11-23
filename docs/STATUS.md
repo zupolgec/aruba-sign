@@ -74,6 +74,14 @@ simulato, SOAP e TSA simulati; nessuna operazione reale implicita.
 - `--data` rifiutato sui PDF e confrontato col contenuto dei TSD; OCSP scaricato in
   linea valutato all'ora corrente anche per marche passate; per certificati già
   scaduti OCSP e CRL correnti non valgono come prova di non revoca.
+- `--credentials-fd` con `--otp-fd` nella stessa invocazione (descriptor 3 e 4 di
+  un'applicazione server) su sign, cosign e countersign, per profili server,
+  keychain e 1Password: nessuna lettura del vault né chiamata a `op`, credenziali
+  usate per tutto il batch; rifiuto di `otp_uri`, campi mancanti o sconosciuti,
+  descriptor < 3 o condiviso, assenza di OTP, profilo server senza descriptor, tutti
+  con codice 2 prima della rete; dry-run che valida senza leggere i descriptor; lock
+  per username; `profile add --store none` con e senza `--tsa-url`
+  (`internal/app/credentials_fd_test.go`).
 - Pubblicazione senza sovrascrittura, collisioni, dry-run senza segreti/rete,
   protezioni SSRF, parser malformati. Fuzzing ASN.1/CMS limitato eseguito senza panic.
 

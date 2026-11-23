@@ -215,7 +215,10 @@ e gestione profili producono oggetti diagnostici separati, non report documental
 Il report contiene operation ID, backend, policy, risultati per file, hash input/output,
 signature ID, revisioni, esito di ogni controllo, timestamp mode richiesto/osservato,
 error kind e tempo di valutazione. I file non inviati sono `not_attempted`;
-`--otp-fd` è un singolo codice, non un flusso riutilizzabile. Nessun segreto, documento in base64, SOAP grezzo
+`--otp-fd` è un singolo codice, non un flusso riutilizzabile; `--credentials-fd` su
+`sign`/`cosign`/`countersign` porta username e password di una sola invocazione
+(senza `otp_uri`), esclude la lettura dei segreti del profilo e richiede `--otp-fd`
+o `--manual-otp`. Nessun segreto, documento in base64, SOAP grezzo
 o URL con token. Nomi e soggetti dei certificati sono dati personali: compaiono solo
 nei report richiesti, non nella telemetria (disabilitata).
 
@@ -228,7 +231,9 @@ Il risultato è esadecimale minuscolo; aggiungere unsigned attributes non lo cam
 ## 5. Credenziali e OTP
 
 **SEC-01** — Nessun ID di account personale hardcoded. Config pubblica per profili
-contiene solo endpoint, dominio, certificato atteso e riferimenti ai segreti.
+contiene solo endpoint, dominio, certificato atteso e riferimenti ai segreti. Un
+profilo server (`--store none` senza TSA) non ha riferimenti: le credenziali arrivano
+solo da `--credentials-fd`.
 
 **SEC-02** — Provider obbligatori: 1Password e vault nativo del sistema
 (Keychain macOS, Credential Manager Windows, Secret Service Linux quando disponibile).
