@@ -304,14 +304,17 @@ func (w *pdfUpdate) embedFont(f *trueType, used map[uint16]rune) uint32 {
 	fileID := w.alloc()
 	w.stream(fileID, fmt.Sprintf("/Length1 %d /Filter /FlateDecode", len(program)), deflate(program))
 
-	// The CIDSet lists every glyph in the program, components included.
+	// The CIDSet lists exactly the glyphs with outline data in the program:
+	// components included, empty glyphs such as space left out.
 	maxGid := 0
 	for g := range kept {
 		maxGid = max(maxGid, g)
 	}
 	cidSet := make([]byte, maxGid/8+1)
 	for g := range kept {
-		cidSet[g/8] |= 0x80 >> (g % 8)
+		if len(f.glyphData(g)) > 0 {
+			cidSet[g/8] |= 0x80 >> (g % 8)
+		}
 	}
 	setID := w.alloc()
 	w.stream(setID, "/Filter /FlateDecode", deflate(cidSet))

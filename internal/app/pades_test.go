@@ -679,8 +679,9 @@ func TestLocalPAdESWithoutValidationDataSources(t *testing.T) {
 	}
 }
 
-// The CIDSet lists every glyph with an outline in the embedded subset,
-// including the components of composite glyphs (PDF/A, ISO 19005-2 6.2.11.4.2).
+// The CIDSet lists exactly the glyphs with outline data in the embedded
+// subset, components of composite glyphs included and empty glyphs such as
+// space excluded (ISO 19005-2 6.2.11.4.2, as checked by veraPDF).
 func TestLocalPAdESCIDSetCoversComposites(t *testing.T) {
 	r, _ := mustSign(t, testPDF(), "--rect", "50,60,250,110", "--text", "Ștefan Čapek Ελένη")
 	desc := widgetOn(t, r, 1).Key("AP").Key("N").Key("Resources").Key("Font").Key("F1").Key("DescendantFonts").Index(0).Key("FontDescriptor")
@@ -696,8 +697,10 @@ func TestLocalPAdESCIDSetCoversComposites(t *testing.T) {
 		if present && len(components(program.glyphData(g))) > 0 {
 			composites++
 		}
-		if present && !listed(g) {
-			t.Fatalf("glyph %d is in the font program but not in the CIDSet", g)
+		// Exactly the glyphs with outline data: veraPDF (PDF/A-2b) also
+		// rejects listed glyphs that are empty in the program, like space.
+		if present != listed(g) {
+			t.Fatalf("glyph %d: in font program %v, in CIDSet %v", g, present, listed(g))
 		}
 	}
 	if composites == 0 {
