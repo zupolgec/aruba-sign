@@ -271,26 +271,29 @@ Quarto giro, corretti:
   dopo lo stato) ora resta `unknown`, perché ogni livello della risposta è letto
   per intero, e un motivo del rifiuto che non è UTF-8 valido rende la risposta anomala.
 
-Aperti, segnalati nel quarto giro e rinviati:
-- l'interruzione della lettura di una risposta TSA ha tipo `response`, quindi
-  l'avviso per file cita Aruba invece della TSA (il messaggio finale è ora generico);
-- Windows: fra il salvataggio dello stato della console e `ReadPassword` resta una
-  finestra in cui un'uscita forzata può ripristinare troppo presto (non riprodotto);
-- `--help` su stdout chiuso esce 0; con stdout aperto in sola lettura `--version` esce
-  2 come errore di utilizzo;
-- `--credentials-fd -2` esplicito nei comandi di configurazione chiede l'input
-  interattivo invece di rifiutare il valore;
-- con un errore di parsing, `verify --json --profile --json=false --nope` risponde in
-  testo (la modalità viene dalla scansione grezza);
-- `--color=oops --no-color` esce 0: `--no-color` prevale prima della validazione;
-- restano le differenze già note dalla checklist: JSON indentato anche nelle pipe,
-  output testuale dei comandi diagnostici, conferme delle modifiche alla configurazione,
-  codici di uscita nell'help.
+Punti minori del quarto giro e della checklist, chiusi in 0.2.0:
+- le risposte pubbliche (TSA) lette a metà hanno tipo `no_response`, quindi l'avviso
+  cita la TSA; il messaggio finale del batch è generico;
+- Windows: l'eco della console si spegne sotto lo stesso lock usato dall'uscita
+  forzata (`secret_windows.go`), quindi non può più essere ripristinata troppo presto;
+- `--help` e `--version` su stdout chiuso escono 1 in silenzio; su stdout non
+  scrivibile escono 1 con errore `stdout`;
+- `--credentials-fd` e `--secret-fd` negativi espliciti sono rifiutati;
+- con un errore di parsing la modalità JSON si ricava saltando i valori delle opzioni
+  che ne prendono uno (`--profile --json=false` è un nome di profilo);
+- `--color` non valido è rifiutato anche con `--no-color`;
+- JSON indentato solo sul terminale, su una riga nelle pipe;
+- tabelle sul terminale e TSV nelle pipe per `profile list`, `appearance list`,
+  `doctor`, `capabilities`; liste vuote con suggerimento su stderr;
+- i comandi di configurazione confermano la modifica o restituiscono l'oggetto;
+- aiuto in italiano con gruppi, esempi, valori ammessi e codici di uscita; panoramica
+  senza argomenti; `version --json`;
+- versione dal tag git (`-ldflags`), rilascio in un passo con `make release`.
 
-Restano aperti: panoramica e esempi in `aruba-sign` senza argomenti e nell'aiuto
-(il modello di cobra è in inglese), output testuale per `profile list`,
-`appearance list`, `doctor`, `capabilities`, oggetto restituito dai comandi di
-configurazione, versione dal tag e rilascio automatico.
+Ancora aperti, di proposito: completamento della shell e pagine man non incluse negli
+archivi; nessuna firma o attestazione degli archivi né `aruba-sign upgrade`, perché
+lo strumento non è distribuito ad altri; i sottocomandi di `completion` hanno l'aiuto
+di cobra in inglese; le tabelle sul terminale sono verificate solo a mano.
 
 ## Limiti espliciti
 

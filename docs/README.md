@@ -22,7 +22,10 @@ del progetto, se presente: utile per provare una configurazione separata.
 ./aruba-sign sign --format pades --timestamp required documento.pdf altro.pdf
 ```
 
-Per compilare: Go 1.27, `make build`. Per verificare: `make test check`.
+Per compilare: Go 1.27, `make build` (la versione viene dal tag git). Per verificare:
+`make test check`. Per rilasciare: aggiungere la sezione in `CHANGELOG.md`, poi
+`make release VERSION=X.Y.Z` (test, archivi `aruba-sign_<os>_<arch>`, `checksums.txt`,
+tag e release GitHub in un solo passo).
 `make -j4 release` genera quattro build e `dist/SHA256SUMS`.
 [Inventario e licenze delle dipendenze](DEPENDENCIES.json).
 Le build autonome Linux/Windows/macOS sono in `dist/`; non includono profili,
@@ -249,7 +252,13 @@ e stdout resta vuoto; i report di verifica e batch restano su stdout con stderr 
 `-` legge un file da stdin in `verify`, `inspect`, `extract`; `--no-input` (o
 `ARUBA_SIGN_NO_INPUT`, `CI`) vieta ogni richiesta interattiva; colori con
 `--color auto|always|never`, `NO_COLOR`, `FORCE_COLOR`.
-JSON versione 1: un risultato per file, con verifiche e stati dei singoli controlli.
+JSON versione 1: un risultato per file, con verifiche e stati dei singoli controlli;
+indentato sul terminale, su una riga nelle pipe. Senza `--json`, `profile list`,
+`appearance list`, `doctor` e `capabilities` mostrano una tabella sul terminale e righe
+separate da tabulazioni nelle pipe; i comandi di configurazione confermano la modifica
+(con `--json` restituiscono l'oggetto modificato). `aruba-sign` senza argomenti mostra
+versione, profilo predefinito e comandi principali; `aruba-sign version --json` dà
+versione, commit e piattaforma.
 
 Le controfirme prodotte da 0.1.0-dev avevano un errore di ordine DER e non vanno
 consegnate a terzi; non vengono corrette o rifirmate automaticamente. La nuova

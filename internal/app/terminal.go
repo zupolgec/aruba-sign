@@ -175,10 +175,33 @@ func (c *CLI) reportError(err error, code int) {
 // scanGlobalFlags reads --json and the color flags from the raw arguments,
 // so they apply even when parsing fails later on another flag.
 func (c *CLI) scanGlobalFlags(args []string) {
+	// Before parsing, only the global flags are known to take a value.
+	c.scanFlags(args, func(name string) bool {
+		switch name {
+		case "config", "profile", "output-dir", "color":
+			return true
+		}
+		return false
+	})
+}
+
+// scanFlags reads --json and the color flags from the raw arguments, skipping
+// the value of every flag that takes one: in "--profile --json=false" the
+// second word is the profile name, not a flag.
+func (c *CLI) scanFlags(args []string, takesValue func(name string) bool) {
 	mode := ""
-	for i, a := range args {
+	c.printJSON = false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "--" {
 			break
+		}
+		if a != "--color" && strings.HasPrefix(a, "-") && !strings.Contains(a, "=") {
+			name := strings.TrimLeft(a, "-")
+			if takesValue(name) {
+				i++
+				continue
+			}
 		}
 		switch {
 		case a == "--json":
@@ -189,6 +212,7 @@ func (c *CLI) scanGlobalFlags(args []string) {
 			mode = "never"
 		case a == "--color" && i+1 < len(args):
 			mode = args[i+1]
+			i++
 		case strings.HasPrefix(a, "--color="):
 			mode = strings.TrimPrefix(a, "--color=")
 		}

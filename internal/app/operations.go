@@ -34,7 +34,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 	var manualOTP bool
 	var rect, text, imagePath, appearanceName, placementsPath string
 	var keepUnverified bool
-	cmd := &cobra.Command{Use: operation + " FILE...", Args: cobra.MinimumNArgs(1), Short: "Esegui " + operation + " su file espliciti senza modificare gli originali", RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: operation + " FILE...", Args: cobra.MinimumNArgs(1), Short: operationShort[operation], RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) > 64 {
 			return fail(2, "batch", "massimo 64 file per batch")
 		}
@@ -581,12 +581,16 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 	if operation == "timestamp" {
 		defaultFormat = "tsr"
 	}
-	f.StringVar(&format, "format", defaultFormat, "cades, pades (timestamp anche tsr, tsd)")
-	f.StringVar(&mode, "timestamp", "auto", "auto, required oppure off")
+	formats := "cades|pades"
+	if operation == "timestamp" {
+		formats = "tsr|tsd|cades|pades"
+	}
+	f.Var(choice(&format, defaultFormat, formats), "format", "formato del risultato")
+	f.Var(choice(&mode, "auto", "auto|required|off"), "timestamp", "marca temporale sulle nuove firme")
 	f.StringVar(&target, "signature", "", "ID della firma da controfirmare/marcare")
 	f.BoolVar(&all, "all-signatures", false, "tutte le firme di primo livello")
 	f.StringVar(&tsaName, "tsa", "", "profilo TSA per marche autonome")
-	f.StringVar(&sessionMode, "session", "auto", "auto oppure per-file")
+	f.Var(choice(&sessionMode, "auto", "auto|per-file"), "session", "una sessione Aruba per il batch, o una per file")
 	f.StringVar(&manifest, "manifest", "", "nuovo file JSON del risultato batch")
 	f.BoolVar(&dry, "dry-run", false, "pianifica senza leggere credenziali, generare OTP o contattare servizi")
 	f.BoolVar(&keepGoing, "continue-on-error", false, "continua sugli altri file dopo un errore")

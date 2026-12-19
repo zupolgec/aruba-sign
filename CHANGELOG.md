@@ -1,0 +1,41 @@
+# Changelog
+
+Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
+[SemVer](https://semver.org/lang/it/). Il tag git `vX.Y.Z` è la fonte della versione.
+
+## [0.2.0] - 2026-12-19
+
+### Aggiunto
+- `aruba-sign` senza argomenti mostra versione, profilo predefinito e comandi principali;
+  aiuto in italiano, con comandi raggruppati, esempi per ogni comando, valori ammessi
+  delle opzioni e codici di uscita.
+- `aruba-sign version` (anche `--json`: versione, commit, sistema, architettura).
+- Colori sul terminale (`--color auto|always|never`, `--no-color`, `NO_COLOR`,
+  `FORCE_COLOR`).
+- `-` come file legge lo standard input in `verify`, `inspect`, `extract` e `--data`;
+  `extract --output -` scrive sullo standard output.
+- `--no-input` (o `ARUBA_SIGN_NO_INPUT`, `CI`) vieta ogni richiesta interattiva.
+- Tabelle sul terminale e righe separate da tabulazioni nelle pipe per `profile list`,
+  `appearance list`, `doctor`, `capabilities`; alias `ls` e `rm`.
+- I comandi di configurazione confermano la modifica; con `--json` restituiscono
+  l'oggetto modificato.
+- Rilascio in un solo passo (`make release VERSION=X.Y.Z`) con archivi per macOS,
+  Linux e Windows e `checksums.txt`.
+
+### Modificato
+- Con `--json` un errore prima del report va su stderr come un solo oggetto JSON con
+  `kind`, `message`, `hint` ed `exit_code`; stdout resta vuoto. Il JSON è su una riga
+  nelle pipe.
+- Ogni errore dice come rimediare; le opzioni sbagliate elencano i valori ammessi.
+- Ctrl-C e SIGTERM: fino a 5 secondi per chiudere in ordine, poi uscita 130 o 143; un
+  secondo segnale esce subito. Un segreto digitato a metà viene scartato e l'eco del
+  terminale torna attivo.
+- Esito `unknown` con uscita 4 e avviso di non ripetere quando la risposta di Aruba o
+  della TSA si perde, è illeggibile o è un 2xx diverso da 200, o quando il risultato è
+  stato emesso ma non salvato.
+- `sign`, `cosign`, `countersign` e `timestamp` rifiutano `-` (un file con quel nome si
+  indica come `./-`), una cartella di destinazione non scrivibile e un descriptor
+  privato non passato davvero al comando.
+- `--tsa-url` richiede https senza utente o password; `profile list` nasconde la query
+  dell'indirizzo TSA.
+

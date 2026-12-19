@@ -17,7 +17,7 @@ Run `aruba-sign --version`. If it is missing, tell the user to install it and st
     git clone https://github.com/zupolgec/aruba-sign && cd aruba-sign
     make build install          # Go 1.27; installs to ~/.local/bin (PREFIX=... to change)
 
-Then `aruba-sign profile list`. If no profile exists, the user must create one
+Then `aruba-sign profile list --json`. If no profile exists, the user must create one
 themselves, for example with 1Password references (no secrets on the command line):
 
     aruba-sign profile add personale --store 1password --account ACCOUNT --vault VAULT --item ITEM_ID
@@ -69,7 +69,7 @@ Never ask for passwords, OTP codes or seeds in chat.
      (PDF points, origin bottom-left, A4 = 595×842) and optional `--page N` (default 1).
      The look matches the Aruba Sign app: optional logo, then holder name, local date
      and time, UTC offset. `--appearance NAME` picks a configured style (see
-     `aruba-sign appearance list`; each profile allows some and has a default),
+     `aruba-sign appearance list --json`; each profile allows some and has a default),
      `--image file.png` an ad-hoc logo, `--text` replaces only the name line.
      Without `--rect` the PAdES signature is invisible. Use the same options in the
      dry run: page, rectangle and appearance are checked there. If the user gives a
@@ -95,7 +95,7 @@ Other operations:
 - `countersign --signature ID` (IDs from `inspect`) or `--all-signatures`; with
   `--timestamp required` it also needs `--tsa PROFILE`.
 - `timestamp --tsa PROFILE --format tsr|tsd|cades|pades`; `--format cades` needs
-  `--signature ID` or `--all-signatures`. TSA profiles: `aruba-sign profile list`.
+  `--signature ID` or `--all-signatures`. TSA profiles: `aruba-sign profile list --json`.
 
 ## Verifying and inspecting (local, no signing)
 
@@ -143,5 +143,5 @@ when running unattended.
 - 130 / 143 interrupted by Ctrl-C / SIGTERM: if a signature may have been sent,
   check the output before any retry.
 
-On exit 3 run `aruba-sign doctor` (no OTP generated) and tell the user what it says
+On exit 3 run `aruba-sign doctor --json` (no OTP generated) and tell the user what it says
 (vault locked, profile lock held, certificate expired). Retry only if the user asks.

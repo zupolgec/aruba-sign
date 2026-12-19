@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,8 +19,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/zalando/go-keyring"
 )
-
-const Version = "0.1.1-dev"
 
 type CLI struct {
 	ConfigPath, Profile, OutputDir string
@@ -89,7 +88,10 @@ func newReport(op string) Report {
 }
 func (c *CLI) emit(v any) error {
 	enc := json.NewEncoder(c.Out)
-	enc.SetIndent("", "  ")
+	// Pretty for people, compact in pipes.
+	if isTerminal(c.Out) {
+		enc.SetIndent("", "  ")
+	}
 	if e := enc.Encode(v); e != nil {
 		return stdoutError(e)
 	}
@@ -107,18 +109,23 @@ func Run(ctx context.Context, args []string, out, errout io.Writer) error {
 func (c *CLI) run(ctx context.Context, args []string) error {
 	c.ctx = ctx
 	root := &cobra.Command{Use: "aruba-sign", Short: "Firma remota Aruba, marche e verifica locale senza Java", Version: Version, SilenceErrors: true, SilenceUsage: true,
+		Long: "Firma file con la firma remota Aruba (CAdES .p7m o PAdES), aggiunge marche temporali\ne verifica localmente firme, controfirme e marche. I segreti restano nel vault\n(1Password o portachiavi del sistema) e non passano mai dalla riga di comando.\n\n" + exitCodesHelp,
 		Args: unknownSubcommand,
-		RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() },
+		RunE: func(cmd *cobra.Command, args []string) error { return c.overview() },
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			c.started = true
+			// Validate the value given, before --no-color can hide it.
+			validColor := c.Color == "auto" || c.Color == "always" || c.Color == "never"
 			c.storeParsedMode()
-			if c.Color != "auto" && c.Color != "always" && c.Color != "never" {
+			if !validColor {
 				return &Error{Code: 2, Kind: "usage", Message: "valore non valido per --color: usare auto, always, never"}
 			}
 			c.setColors(c.Color)
 			return nil
 		}}
-	root.SetOut(c.Out)
+	// Help and version go through here: a write that fails is an error.
+	helpOut := &errWriter{w: c.Out}
+	root.SetOut(helpOut)
 	root.SetErr(c.Err)
 	root.SetArgs(args)
 	f := root.PersistentFlags()
@@ -129,20 +136,35 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 	f.BoolVar(&c.NonInteractive, "no-input", false, "non chiedere mai input (anche con ARUBA_SIGN_NO_INPUT o CI)")
 	f.BoolVar(&c.NonInteractive, "non-interactive", false, "come --no-input")
 	f.MarkHidden("non-interactive")
-	f.StringVar(&c.Color, "color", "auto", "colori: auto, always, never")
+	f.Var(choice(&c.Color, "auto", "auto|always|never"), "color", "colori")
 	f.BoolVar(&c.noColor, "no-color", false, "come --color=never")
-	root.AddCommand(c.profileCommand(), c.appearanceCommand(), c.verifyCommand(false), c.verifyCommand(true), c.extractCommand(), c.doctorCommand(), c.capabilitiesCommand())
+	root.AddCommand(c.profileCommand(), c.appearanceCommand(), c.verifyCommand(false), c.verifyCommand(true), c.extractCommand(), c.doctorCommand(), c.capabilitiesCommand(), c.versionCommand())
 	for _, op := range []string{"sign", "cosign", "countersign", "timestamp"} {
 		root.AddCommand(c.operationCommand(op))
 	}
+	polishHelp(root)
 	cmd, err := root.ExecuteContextC(ctx)
+	if helpOut.err != nil && (err == nil || !c.started) {
+		c.storeParsedMode()
+		return stdoutError(helpOut.err)
+	}
 	if err == nil || c.started {
 		return err
 	}
-	// The flags were parsed when the failure came later (wrong arguments,
-	// help or version not written): print in the mode they asked for.
+	// The flags were parsed when the failure came later (wrong arguments):
+	// print in the mode they asked for. When the parser stopped, read the
+	// arguments again knowing which flags of that command take a value.
 	if !flagParseError(err) {
 		c.storeParsedMode()
+	} else {
+		c.scanFlags(args, func(name string) bool {
+			f := cmd.Flags().Lookup(name)
+			if f == nil && len(name) == 1 {
+				f = cmd.Flags().ShorthandLookup(name)
+			}
+			return f != nil && f.NoOptDefVal == ""
+		})
+		c.mode.Store(&printMode{json: c.printJSON, errColor: c.printErrColor})
 	}
 	if brokenPipe(err) {
 		return stdoutError(err)
@@ -159,6 +181,20 @@ func (c *CLI) say(line string) error {
 		return stdoutError(e)
 	}
 	return nil
+}
+
+func orEmpty(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "nessuno"
+	}
+	return s
 }
 
 func (c *CLI) storeParsedMode() {
@@ -190,8 +226,8 @@ func (c *CLI) selectProfile(name string) (Profile, error) {
 	return p, nil
 }
 func (c *CLI) profileCommand() *cobra.Command {
-	root := &cobra.Command{Use: "profile", Short: "Configura riferimenti ai vault, senza segreti nei file", Args: unknownSubcommand, RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() }}
-	root.AddCommand(&cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	root := &cobra.Command{Use: "profile", Short: "Profili di firma: riferimenti ai vault, senza segreti nei file", Args: unknownSubcommand, RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() }}
+	root.AddCommand(&cobra.Command{Use: "list", Aliases: []string{"ls"}, Args: cobra.NoArgs, Short: "Elenca i profili e quello predefinito", RunE: func(cmd *cobra.Command, args []string) error {
 		path, e := configPath(c.ConfigPath)
 		if e != nil {
 			return e
@@ -205,13 +241,31 @@ func (c *CLI) profileCommand() *cobra.Command {
 			profile.TSAURL = redactURL(profile.TSAURL)
 			cfg.Profiles[name] = profile
 		}
-		return c.emit(cfg)
+		if c.JSON {
+			return c.emit(cfg)
+		}
+		if len(cfg.Profiles) == 0 {
+			return c.hintEmpty("nessun profilo; per crearne uno: aruba-sign profile add NOME --store 1password|keychain|none")
+		}
+		var rows [][]string
+		for _, name := range slices.Sorted(maps.Keys(cfg.Profiles)) {
+			p := cfg.Profiles[name]
+			def := ""
+			if name == cfg.Default {
+				def = "predefinito"
+			}
+			rows = append(rows, []string{name, p.Store, def, p.TSAURL})
+		}
+		return c.printTable([]string{"profilo", "archivio", "", "tsa"}, rows)
 	}})
 	var p Profile
 	var fd int
 	var tsaURL string
 	add := &cobra.Command{Use: "add NAME", Args: cobra.ExactArgs(1), Short: "Aggiungi profilo 1Password, keychain o senza segreti", RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
+		if cmd.Flags().Changed("credentials-fd") && fd < 3 {
+			return fail(2, "credentials_fd", "valore non valido per --credentials-fd: usare un descriptor privato >= 3")
+		}
 		if strings.ContainsAny(name, "/\\\r\n") || name == "" {
 			return fail(2, "profile", "nome profilo non valido")
 		}
@@ -284,7 +338,7 @@ func (c *CLI) profileCommand() *cobra.Command {
 		return c.say("Profilo configurato: " + name)
 	}}
 	f := add.Flags()
-	f.StringVar(&p.Store, "store", "1password", "1password, keychain, oppure none (TSA pubblica o profilo server senza segreti)")
+	f.Var(choice(&p.Store, "1password", "1password|keychain|none"), "store", "dove stanno i segreti (none per TSA pubblica o profilo server)")
 	f.StringVar(&p.Account, "account", "", "account 1Password")
 	f.StringVar(&p.Vault, "vault", "", "vault 1Password")
 	f.StringVar(&p.Item, "item", "", "item 1Password")
@@ -299,6 +353,9 @@ func (c *CLI) profileCommand() *cobra.Command {
 	f.IntVar(&fd, "credentials-fd", -1, "descriptor privato >=3 contenente credenziali JSON")
 	var seedFD int
 	importOTP := &cobra.Command{Use: "import-otp NAME", Short: "Importa un URI TOTP nel vault nativo, senza esportarlo", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed("secret-fd") && seedFD < 3 {
+			return fail(2, "secret_fd", "valore non valido per --secret-fd: usare un descriptor privato >= 3")
+		}
 		path, e := configPath(c.ConfigPath)
 		if e != nil {
 			return e
@@ -365,7 +422,17 @@ func (c *CLI) profileCommand() *cobra.Command {
 		}
 		p.Appearances = names
 		cfg.Profiles[args[0]] = p
-		return saveConfig(path, cfg)
+		if e = saveConfig(path, cfg); e != nil {
+			return e
+		}
+		if c.JSON {
+			return c.emit(map[string]any{"schema_version": 1, "profile": args[0], "appearances": orEmpty(names), "default_appearance": defaultAppearance})
+		}
+		allowed := "tutti"
+		if len(names) > 0 {
+			allowed = strings.Join(names, ", ")
+		}
+		return c.say("Aspetti del profilo " + args[0] + ": " + allowed + "; predefinito: " + orNone(defaultAppearance))
 	}}
 	setAppearances.Flags().StringVar(&allow, "allow", "", "aspetti consentiti separati da virgola (vuoto = tutti)")
 	setAppearances.Flags().StringVar(&defaultAppearance, "default", "", "aspetto usato quando si indica solo --rect")
@@ -410,17 +477,36 @@ func (c *CLI) appearanceCommand() *cobra.Command {
 			cfg.Appearances = map[string]AppearancePreset{}
 		}
 		cfg.Appearances[name] = preset
-		return saveConfig(path, cfg)
+		if e = saveConfig(path, cfg); e != nil {
+			return e
+		}
+		if c.JSON {
+			return c.emit(map[string]any{"schema_version": 1, "appearance": name, "image": preset.Image})
+		}
+		return c.say("Aspetto aggiunto: " + name)
 	}}
 	add.Flags().StringVar(&image, "image", "", "immagine PNG o JPEG (massimo 1 MB)")
-	list := &cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	list := &cobra.Command{Use: "list", Aliases: []string{"ls"}, Args: cobra.NoArgs, Short: "Elenca gli aspetti configurati", RunE: func(cmd *cobra.Command, args []string) error {
 		_, cfg, e := c.config()
 		if e != nil {
 			return e
 		}
-		return c.emit(cfg.Appearances)
+		if c.JSON {
+			if cfg.Appearances == nil {
+				cfg.Appearances = map[string]AppearancePreset{}
+			}
+			return c.emit(cfg.Appearances)
+		}
+		if len(cfg.Appearances) == 0 {
+			return c.hintEmpty("nessun aspetto; per crearne uno: aruba-sign appearance add NOME --image firma.png")
+		}
+		var rows [][]string
+		for _, name := range slices.Sorted(maps.Keys(cfg.Appearances)) {
+			rows = append(rows, []string{name, cfg.Appearances[name].Image})
+		}
+		return c.printTable([]string{"aspetto", "immagine"}, rows)
 	}}
-	remove := &cobra.Command{Use: "remove NAME", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	remove := &cobra.Command{Use: "remove NAME", Aliases: []string{"rm"}, Args: cobra.ExactArgs(1), Short: "Elimina un aspetto non usato dai profili", RunE: func(cmd *cobra.Command, args []string) error {
 		path, cfg, e := c.config()
 		if e != nil {
 			return e
@@ -434,7 +520,13 @@ func (c *CLI) appearanceCommand() *cobra.Command {
 			}
 		}
 		delete(cfg.Appearances, args[0])
-		return saveConfig(path, cfg)
+		if e = saveConfig(path, cfg); e != nil {
+			return e
+		}
+		if c.JSON {
+			return c.emit(map[string]any{"schema_version": 1, "appearance": args[0], "removed": true})
+		}
+		return c.say("Aspetto eliminato: " + args[0])
 	}}
 	root.AddCommand(add, list, remove)
 	return root
@@ -494,7 +586,7 @@ func (c *CLI) verifyCommand(inspect bool) *cobra.Command {
 	}
 	var policy, roots, dataPath string
 	var offline bool
-	cmd := &cobra.Command{Use: name + " FILE...", Args: cobra.MinimumNArgs(1), Short: "Verifica firme, controfirme e marche localmente", RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: name + " FILE...", Args: cobra.MinimumNArgs(1), Short: verifyShort[inspect], RunE: func(cmd *cobra.Command, args []string) error {
 		if inspect && cmd.Flags().Changed("policy") {
 			return &Error{Code: 2, Kind: "usage", Message: "inspect non usa --policy", Hint: "per verificare con una policy usare aruba-sign verify --policy integrity|trusted"}
 		}
@@ -573,7 +665,7 @@ func (c *CLI) verifyCommand(inspect bool) *cobra.Command {
 		return nil
 	}}
 	f := cmd.Flags()
-	f.StringVar(&policy, "policy", "trusted", "integrity oppure trusted (qualified non implementata)")
+	f.Var(choice(&policy, "trusted", "integrity|trusted"), "policy", "solo integrità, o anche fiducia nelle CA indicate (qualified non implementata)")
 	f.BoolVar(&offline, "offline", false, "non contattare OCSP/CRL")
 	f.StringVar(&roots, "trust-roots", "", "trust store PEM esplicito")
 	f.StringVar(&dataPath, "data", "", "dati originali per TSR/CMS detached")
@@ -581,7 +673,7 @@ func (c *CLI) verifyCommand(inspect bool) *cobra.Command {
 }
 func (c *CLI) extractCommand() *cobra.Command {
 	var output string
-	cmd := &cobra.Command{Use: "extract FILE", Args: cobra.ExactArgs(1), Short: "Estrai contenuto CAdES o TSD senza eseguirlo", RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "extract FILE", Args: cobra.ExactArgs(1), Short: "Estrae il contenuto di un .p7m o .tsd, senza eseguirlo", RunE: func(cmd *cobra.Command, args []string) error {
 		if output == "" {
 			return fail(2, "output", "specificare --output")
 		}
@@ -743,14 +835,45 @@ func (c *CLI) doctorCommand() *cobra.Command {
 		if client.ClockSkewKnown {
 			out["clock_skew_seconds"] = int(client.ClockSkew.Seconds())
 		}
-		if w := clockSkewWarning(client); w != "" {
+		w := clockSkewWarning(client)
+		if w != "" {
 			out["warnings"] = []string{w}
 		}
-		return c.emit(out)
+		if c.JSON {
+			return c.emit(out)
+		}
+		rows := [][]string{
+			{"certificato", cert.ID},
+			{"impronta sha256", fingerprint(cert.Cert.Raw)},
+			{"scadenza", cert.Cert.NotAfter.Local().Format("2006-01-02 15:04")},
+			{"tsa configurata", yesNo(p.TSAURL != "")},
+		}
+		if client.ClockSkewKnown {
+			rows = append(rows, []string{"scarto orologio", fmt.Sprintf("%d s", int(client.ClockSkew.Seconds()))})
+		}
+		if e := c.printTable(nil, rows); e != nil {
+			return e
+		}
+		if w != "" {
+			fmt.Fprintln(c.Err, paint(c.printErrColor, ansiYellow, "warning:")+" "+w)
+		}
+		return nil
 	}}
 }
 func (c *CLI) capabilitiesCommand() *cobra.Command {
 	return &cobra.Command{Use: "capabilities", Args: cobra.NoArgs, Short: "Capacità implementate; non effettua firme di prova", RunE: func(cmd *cobra.Command, args []string) error {
-		return c.emit(map[string]any{"schema_version": 1, "version": Version, "backend": "arss-soap", "document_transfer": "full", "implemented": []string{"cades", "pades", "pades-placements", "batch", "cosign-cades", "cosign-pades", "countersign-cades", "timestamp-tsr", "timestamp-tsd", "timestamp-cades", "timestamp-pades", "inspect", "extract", "verify-integrity", "verify-trusted", "1password", "keychain", "native-totp", "credentials-fd"}, "unsupported": []string{"qualified", "hash-only-sign", "lt-lta", "pades-countersign", "pdf-semantic-revision-validation"}, "account_entitlements": "not_probed", "timestamp_off": "unsupported"})
+		implemented := []string{"cades", "pades", "pades-placements", "batch", "cosign-cades", "cosign-pades", "countersign-cades", "timestamp-tsr", "timestamp-tsd", "timestamp-cades", "timestamp-pades", "inspect", "extract", "verify-integrity", "verify-trusted", "1password", "keychain", "native-totp", "credentials-fd"}
+		unsupported := []string{"qualified", "hash-only-sign", "lt-lta", "pades-countersign", "pdf-semantic-revision-validation"}
+		if c.JSON {
+			return c.emit(map[string]any{"schema_version": 1, "version": Version, "backend": "arss-soap", "document_transfer": "full", "implemented": implemented, "unsupported": unsupported, "account_entitlements": "not_probed", "timestamp_off": "unsupported"})
+		}
+		var rows [][]string
+		for _, f := range implemented {
+			rows = append(rows, []string{f, "implementata"})
+		}
+		for _, f := range unsupported {
+			rows = append(rows, []string{f, "non supportata"})
+		}
+		return c.printTable([]string{"funzione", "stato"}, rows)
 	}}
 }
