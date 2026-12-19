@@ -435,7 +435,12 @@ func newCounter(ctx context.Context, parent []byte, cert *x509.Certificate, sign
 	if mark != nil {
 		token, e := mark(ctx, si.Signature)
 		if e != nil {
-			return si, e
+			// The countersignature exists at Aruba: losing it to a failed mark
+			// must not invite a retry that signs again.
+			if remoteOutcomeUnknown(e) {
+				return si, e
+			}
+			return si, issuedNotSaved("controfirma emessa ma scartata, la marca richiesta non è arrivata", e)
 		}
 		si.Unsigned = append(si.Unsigned, rawAttr(oidTimestamp, token))
 	}

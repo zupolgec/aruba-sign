@@ -225,13 +225,15 @@ Batch sequenziale con una sessione; `--session per-file` per codici distinti.
 Aruba rifiuta un OTP già usato (codice 0004), anche se a usarlo è stato un comando
 precedente: la CLI ricorda per ogni profilo quando ha generato l'ultimo OTP (solo
 l'ora, mai il codice) e, se la finestra è la stessa, attende la successiva e lo
-segnala su stderr. Con `--manual-otp` attende prima di chiedere il codice; un codice
+segnala su stderr (non con `--json`). Con `--manual-otp` attende prima di chiedere il codice; un codice
 passato con `--otp-fd` non è controllabile. Per più file conviene comunque un unico
 batch: un solo OTP per tutti.
 Nessun retry automatico delle firme; un timeout può avere esito remoto sconosciuto.
 `--continue-on-error` prosegue sugli altri file. I file mai inviati hanno esito `not_attempted`. Il manifest registra hash ed esiti,
 non segreti; non riprende automaticamente un batch. Se il manifest diventa non scrivibile dopo
-l’emissione, stdout conserva i risultati e l’uscita è 7: non ripetere le firme.
+l’emissione, stdout conserva i risultati e l’uscita è 7: non ripetere le firme. Un file
+con risposta Aruba persa dopo l'invio ha esito `unknown` e porta l'uscita a 4, che
+prevale sul 7 del batch parziale o del manifest.
 Una firma emessa non è annullabile.
 
 La modalità marca `auto` riporta quanto inserisce il provider; `required` esige
@@ -239,8 +241,14 @@ una marca integra sulla nuova firma. `off` è rifiutato: Aruba può inserire mar
 anche con `requiredmark=false`. `--keep-unverified` conserva esplicitamente un
 risultato fallito con suffisso `.unverified`, mantenendo l'errore.
 
-Exit code: 0 successo; 2 input/config; 3 autenticazione; 4 trasporto/esito remoto
-incerto; 5 verifica invalida; 6 indeterminata; 7 batch parziale; 8 non supportato.
+Exit code: 0 successo; 1 errore imprevisto; 2 uso/input/config; 3 autenticazione;
+4 trasporto/esito remoto incerto; 5 verifica invalida; 6 indeterminata; 7 batch
+parziale; 8 non supportato; 130 Ctrl-C; 143 SIGTERM.
+Con `--json` gli errori prima di un report vanno su stderr come un solo oggetto JSON
+e stdout resta vuoto; i report di verifica e batch restano su stdout con stderr vuoto.
+`-` legge un file da stdin in `verify`, `inspect`, `extract`; `--no-input` (o
+`ARUBA_SIGN_NO_INPUT`, `CI`) vieta ogni richiesta interattiva; colori con
+`--color auto|always|never`, `NO_COLOR`, `FORCE_COLOR`.
 JSON versione 1: un risultato per file, con verifiche e stati dei singoli controlli.
 
 Le controfirme prodotte da 0.1.0-dev avevano un errore di ordine DER e non vanno

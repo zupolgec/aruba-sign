@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -96,6 +97,12 @@ func (s *SOAPClient) Call(ctx context.Context, operation string, children ...Ele
 		// The Date header has one-second resolution; compare it with the midpoint of the round trip.
 		s.ClockSkew = sent.Add(time.Since(sent) / 2).Sub(server).Truncate(time.Second)
 		s.ClockSkewKnown = true
+	}
+	if resp.StatusCode >= 500 || resp.StatusCode > 200 && resp.StatusCode < 300 {
+		// A gateway may answer 5xx after forwarding the request to Aruba, and
+		// an accepted request without a readable result (202, 204) may have
+		// produced a signature too.
+		return Element{}, fail(4, "remote_outcome_unknown", "servizio Aruba: errore HTTP "+strconv.Itoa(resp.StatusCode)+", esito sconosciuto; richiesta non ripetuta")
 	}
 	if resp.StatusCode != 200 {
 		return Element{}, fail(4, "remote_http", "servizio Aruba: errore HTTP; richiesta non ripetuta")

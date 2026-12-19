@@ -191,6 +191,107 @@ confronto non concluso fra firme ora segue la stessa tolleranza documentata di
 campo firmato reso di sola lettura (solo il bit 1 di `/Ff`), `/Info` creato dal DSS
 con la sola `ModDate`; la catena di una marca PSS entra nel DSS.
 
+## Contratto della CLI (19 dicembre 2026)
+
+Rivista con la checklist `cli-best-practices`. Corretti: errori JSON su stderr con
+stdout vuoto (prima finivano su stdout come falso report e anche in testo su
+stderr); stderr vuoto quando c'è già un report; comandi, opzioni e valori sbagliati
+nominati con la correzione al posto di `operazione interrotta (*pflag...)`; codice 1
+per gli errori imprevisti (prima 2); 130/143 su Ctrl-C/SIGTERM con 5 secondi di
+chiusura e uscita immediata al secondo segnale; prefissi `error:`/`hint:`;
+`--no-input`, `ARUBA_SIGN_NO_INPUT` e `CI` disattivano i prompt, che chiedono anche
+stderr su terminale e sono vietati con `--json` (`--manual-otp --json` esce 2); `-`
+come stdin/stdout; colori nell'output testuale (`--color`, `NO_COLOR`, `FORCE_COLOR`,
+`TERM=dumb`). L'attesa della finestra OTP non scrive più su stderr in modalità JSON.
+Test sul binario compilato in `internal/app/cli_contract_test.go`, compilato con
+`-race` quando la suite gira con `-race`.
+
+Due giri di revisione di Astra (stesso giorno). Corretti:
+- modalità JSON: decisa da quello che il parser ha letto, con la scansione degli
+  argomenti solo come ripiego quando il parsing fallisce (prima `--json` dopo
+  un'opzione sbagliata si perdeva); `Main` e il comando condividono solo atomici e
+  stato sotto mutex (prima race segnalate dal race detector);
+- esito incerto: risposta Aruba troncata, XML illeggibile, HTTP 5xx, TSA senza
+  risposta dopo l'invio danno `outcome: unknown` con avviso nel report ed uscita 4,
+  che prevale su batch parziale e manifest non salvato (prima `failed` e 7);
+- uscita forzata: la richiesta di input riservato è annullabile e l'eco del terminale
+  è gestito sotto un lock che `Main` chiude prima di uscire, quindi nessun prompt può
+  spegnerlo dopo il ripristino (verificato su pseudoterminale, anche con il buffer del
+  terminale pieno); il lock del profilo si rilascia una sola volta (`sync.Once`); la
+  chiusura della sessione dura al più 2 secondi dopo un segnale, anche se era già
+  iniziata;
+- stampa: il codice nell'errore JSON coincide con l'uscita; la stampa finale non può
+  trattenere il processo su uno stderr pieno se arriva un segnale; SIGPIPE non uccide
+  più il processo (le scritture falliscono con EPIPE, i defer girano); gli errori di
+  scrittura del report, anche testuale, non vengono ignorati (4 se c'era un invio);
+- messaggi: opzioni brevi (`-x`), `--policy`, `--format`, `--session`, `--timestamp`
+  con le scelte valide; `-` ripetuto rifiutato prima di leggere stdin; conferme JSON
+  di `profile add`, `profile import-otp`, `extract`.
+
+Terzo giro, corretti:
+- marche: una risposta TSA illeggibile o vuota dopo l'invio, o la TSA senza risposta
+  dietro il ponte locale usato per le marche PAdES, è ora `unknown` (uscita 4);
+  solo un rifiuto RFC 3161 esplicito resta un fallimento (5); l'avviso dice se è la
+  TSA o Aruba che potrebbe aver agito; un indirizzo privato o un nome non risolto
+  resta un rifiuto locale (`network`), perché nulla è partito;
+- segreti: la lettura usa `poll` e si ferma all'annullamento senza lasciare un
+  lettore attivo; quanto digitato senza Invio viene scartato (`tcflush`) prima di
+  riattivare l'eco, quindi non arriva alla shell (verificato su pseudoterminale con
+  SIGINT, doppio SIGINT e SIGTERM); su Windows lo stato della console è salvato e
+  ripristinato anche in un'uscita forzata;
+- uscita: dopo un segnale anche l'ultimo messaggio rispetta la finestra di 5 secondi;
+  l'uscita forzata scrive al più per 50 ms;
+- `-` non è accettato da `sign`, `cosign`, `countersign`, `timestamp` (un file con
+  quel nome si indica come `./-`); `--otp-fd` sotto 3 rifiutato anche in dry-run;
+  `inspect --policy` rifiutato; `--store` nomina l'opzione;
+- stdout: il manifest si scrive anche quando stdout non è più scrivibile; le conferme
+  testuali e `--version` controllano la scrittura; su Windows riconosciuti anche
+  `ERROR_BROKEN_PIPE` e `ERROR_NO_DATA`; con parsing riuscito la modalità JSON è
+  sempre quella letta dal parser.
+
+Non coperti da test automatici: lo pseudoterminale (verificato a mano) e lo stderr
+pieno. Su sistemi diversi da macOS e Linux la richiesta di input non è annullabile;
+Windows è verificato solo compilando.
+
+Quarto giro, corretti:
+- descriptor privati (`--credentials-fd`, `--secret-fd`, `--otp-fd`): accettati solo se
+  davvero passati al comando (aperti, senza close-on-exec, entro 32 bit) e non un
+  terminale; prima un descriptor mancante poteva leggere quelli interni del runtime
+  (attesa infinita o crash) o, troncato, lo standard input; il controllo avviene
+  prima del dry-run;
+- TSA: è un rifiuto solo una risposta RFC 3161 ben formata con stato 2 e senza token;
+  stato 3 (in attesa), stati di revoca e strutture anomale restano `unknown` (4);
+- HTTP 2xx diverso da 200 dopo l'invio, da Aruba o dalla TSA, è `unknown`;
+- la directory di destinazione si prova prima di firmare; se il salvataggio fallisce
+  dopo l'emissione, o una controfirma viene scartata perché manca la marca richiesta,
+  il file è `unknown` con `error_kind: issued_not_saved` e uscita 4;
+- `--tsa-url`: solo https, con un host, senza utente o password; `profile list`
+  nasconde l'intera query e l'eventuale utente dei profili esistenti;
+- verifica finale di Astra: un rifiuto TSA con elementi in più (per esempio un NULL
+  dopo lo stato) ora resta `unknown`, perché ogni livello della risposta è letto
+  per intero, e un motivo del rifiuto che non è UTF-8 valido rende la risposta anomala.
+
+Aperti, segnalati nel quarto giro e rinviati:
+- l'interruzione della lettura di una risposta TSA ha tipo `response`, quindi
+  l'avviso per file cita Aruba invece della TSA (il messaggio finale è ora generico);
+- Windows: fra il salvataggio dello stato della console e `ReadPassword` resta una
+  finestra in cui un'uscita forzata può ripristinare troppo presto (non riprodotto);
+- `--help` su stdout chiuso esce 0; con stdout aperto in sola lettura `--version` esce
+  2 come errore di utilizzo;
+- `--credentials-fd -2` esplicito nei comandi di configurazione chiede l'input
+  interattivo invece di rifiutare il valore;
+- con un errore di parsing, `verify --json --profile --json=false --nope` risponde in
+  testo (la modalità viene dalla scansione grezza);
+- `--color=oops --no-color` esce 0: `--no-color` prevale prima della validazione;
+- restano le differenze già note dalla checklist: JSON indentato anche nelle pipe,
+  output testuale dei comandi diagnostici, conferme delle modifiche alla configurazione,
+  codici di uscita nell'help.
+
+Restano aperti: panoramica e esempi in `aruba-sign` senza argomenti e nell'aiuto
+(il modello di cobra è in inglese), output testuale per `profile list`,
+`appearance list`, `doctor`, `capabilities`, oggetto restituito dai comandi di
+configurazione, versione dal tag e rilascio automatico.
+
 ## Limiti espliciti
 
 

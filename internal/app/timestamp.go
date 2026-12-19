@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/digitorus/pdf"
 	pdfsign "github.com/digitorus/pdfsign/sign"
@@ -101,6 +102,73 @@ func parseTimestampReply(b []byte) (*timestamp.Timestamp, error) {
 	return parseTimestampToken(reply.Token.FullBytes)
 }
 
+// replyRefused reports a well-formed RFC 3161 reply that is a final refusal:
+// a TimeStampResp holding only PKIStatusInfo, with status rejection (2), an
+// optional statusString of UTF8Strings and an optional failInfo bit string,
+// nothing else. Waiting (3), revocation states and anything malformed or
+// contradictory stay unknown. encoding/asn1 ignores extra elements in a
+// SEQUENCE, so each level is walked by hand.
+func replyRefused(b []byte) bool {
+	outer, ok := derSequence(b)
+	if !ok || len(outer) != 1 {
+		return false
+	}
+	info, ok := derSequence(outer[0].FullBytes)
+	if !ok || len(info) == 0 || len(info) > 3 {
+		return false
+	}
+	var status int
+	if info[0].Class != asn1.ClassUniversal || info[0].Tag != asn1.TagInteger {
+		return false
+	}
+	if rest, e := asn1.Unmarshal(info[0].FullBytes, &status); e != nil || len(rest) != 0 || status != 2 {
+		return false
+	}
+	next := info[1:]
+	if len(next) > 0 && next[0].Class == asn1.ClassUniversal && next[0].Tag == asn1.TagSequence {
+		texts, ok := derSequence(next[0].FullBytes)
+		if !ok || len(texts) == 0 {
+			return false
+		}
+		for _, t := range texts {
+			if t.Class != asn1.ClassUniversal || t.Tag != asn1.TagUTF8String || t.IsCompound || !utf8.Valid(t.Bytes) {
+				return false
+			}
+		}
+		next = next[1:]
+	}
+	if len(next) > 0 {
+		var bits asn1.BitString
+		if next[0].Class != asn1.ClassUniversal || next[0].Tag != asn1.TagBitString {
+			return false
+		}
+		if rest, e := asn1.Unmarshal(next[0].FullBytes, &bits); e != nil || len(rest) != 0 {
+			return false
+		}
+		next = next[1:]
+	}
+	return len(next) == 0
+}
+
+// derSequence splits a DER SEQUENCE into its elements, refusing trailing data.
+func derSequence(b []byte) ([]asn1.RawValue, bool) {
+	var seq asn1.RawValue
+	if rest, e := asn1.Unmarshal(b, &seq); e != nil || len(rest) != 0 || seq.Class != asn1.ClassUniversal || seq.Tag != asn1.TagSequence || !seq.IsCompound {
+		return nil, false
+	}
+	var out []asn1.RawValue
+	for body := seq.Bytes; len(body) > 0; {
+		var el asn1.RawValue
+		rest, e := asn1.Unmarshal(body, &el)
+		if e != nil {
+			return nil, false
+		}
+		out = append(out, el)
+		body = rest
+	}
+	return out, true
+}
+
 func (t TSAClient) exchange(ctx context.Context, request []byte) ([]byte, error) {
 	q, e := timestamp.ParseRequest(request)
 	if e != nil {
@@ -120,7 +188,12 @@ func (t TSAClient) exchange(ctx context.Context, request []byte) ([]byte, error)
 	}
 	ts, e := parseTimestampReply(b)
 	if e != nil {
-		return nil, fail(5, "timestamp", "risposta RFC3161 non valida o non concessa")
+		// Only an explicit refusal proves that no mark exists; an answer that
+		// cannot be read may hide one the TSA already issued.
+		if replyRefused(b) {
+			return nil, fail(5, "timestamp", "marca RFC3161 rifiutata dalla TSA")
+		}
+		return nil, fail(4, "no_response", "risposta della TSA illeggibile: la marca potrebbe essere stata emessa; nessun retry")
 	}
 	if !bytes.Equal(q.HashedMessage, ts.HashedMessage) || q.HashAlgorithm != ts.HashAlgorithm || q.Nonce == nil || ts.Nonce == nil || q.Nonce.Cmp(ts.Nonce) != 0 {
 		return nil, fail(5, "timestamp_binding", "nonce o impronta RFC3161 non corrispondente")
@@ -251,6 +324,7 @@ func pdfTimestamp(ctx context.Context, data []byte, tsa TSAClient) (outputBytes 
 	}
 	path := "/" + hex.EncodeToString(random)
 	var calls atomic.Int32
+	var bridgeError atomic.Pointer[error]
 	server := &http.Server{ReadTimeout: 10 * time.Second, WriteTimeout: 50 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != path || r.Method != "POST" {
 			http.NotFound(w, r)
@@ -284,6 +358,9 @@ func pdfTimestamp(ctx context.Context, data []byte, tsa TSAClient) (outputBytes 
 		}
 		result, e := tsa.exchange(ctx, body)
 		if e != nil {
+			// The PDF engine only sees an HTTP error: keep ours, so an
+			// unknown TSA outcome is not reported as a local failure.
+			bridgeError.Store(&e)
 			http.Error(w, "TSA request failed", 502)
 			return
 		}
@@ -313,6 +390,9 @@ func pdfTimestamp(ctx context.Context, data []byte, tsa TSAClient) (outputBytes 
 	var output bytes.Buffer
 	signing := pdfsign.SignData{Signature: pdfsign.SignDataSignature{CertType: pdfsign.TimeStampSignature}, DigestAlgorithm: crypto.SHA256, TSA: pdfsign.TSA{URL: "http://" + listener.Addr().String() + path}}
 	if e = pdfsign.Sign(bytes.NewReader(data), &output, rdr, int64(len(data)), signing); e != nil {
+		if be := bridgeError.Load(); be != nil {
+			return nil, *be
+		}
 		return nil, fail(5, "pdf_timestamp", "creazione timestamp PDF fallita; nessun retry remoto")
 	}
 	return output.Bytes(), nil

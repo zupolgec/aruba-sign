@@ -44,6 +44,7 @@ func outputName(path, dir, operation, format string) string {
 func prepare(paths []string, dir, operation, format string) ([]Input, error) {
 	var inputs []Input
 	seen := map[string]bool{}
+	probed := map[string]bool{}
 	total := 0
 	for _, path := range paths {
 		abs, e := filepath.Abs(path)
@@ -105,6 +106,12 @@ func prepare(paths []string, dir, operation, format string) ([]Input, error) {
 		if e != nil || !parent.IsDir() {
 			return nil, fail(2, "output", "directory output inesistente")
 		}
+		if !probed[filepath.Dir(output)] {
+			if e := probeOutputDir(filepath.Dir(output)); e != nil {
+				return nil, e
+			}
+			probed[filepath.Dir(output)] = true
+		}
 		inputs = append(inputs, Input{abs, output, data})
 	}
 	return inputs, nil
@@ -144,5 +151,24 @@ func preflightDestination(path string) error {
 	name := f.Name()
 	f.Close()
 	os.Remove(name)
+	return nil
+}
+
+// probeOutputDir checks, before anything is signed, that publish will work
+// there: a temp file can be written and hard linked. A failure found only
+// after signing would throw away a signature already issued.
+func probeOutputDir(dir string) error {
+	f, e := os.CreateTemp(dir, ".aruba-sign-probe-*")
+	if e != nil {
+		return &Error{Code: 2, Kind: "output", Message: "directory output non scrivibile: " + dir, Hint: "scegliere un'altra destinazione con --output-dir"}
+	}
+	name := f.Name()
+	f.Close()
+	defer os.Remove(name)
+	link := name + ".link"
+	if e := os.Link(name, link); e != nil {
+		return &Error{Code: 2, Kind: "output", Message: "la directory output non permette la pubblicazione atomica: " + dir, Hint: "scegliere un'altra destinazione con --output-dir"}
+	}
+	os.Remove(link)
 	return nil
 }

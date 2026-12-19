@@ -206,6 +206,13 @@ func TestAttachedDataAndCLIErrorContracts(t *testing.T) {
 		if ExitCode(e) != tc.code {
 			t.Fatal("exit", e, out.String())
 		}
+		// Errors before any report leave stdout empty; Main writes them to stderr.
+		if tc.code != 5 {
+			if out.Len() != 0 {
+				t.Fatal("stdout must stay empty", out.String())
+			}
+			continue
+		}
 		var report Report
 		if json.Unmarshal(out.Bytes(), &report) != nil {
 			t.Fatal("invalid JSON", out.String())

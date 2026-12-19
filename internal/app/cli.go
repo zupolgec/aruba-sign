@@ -10,12 +10,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/digitorus/pkcs7"
 	"github.com/spf13/cobra"
 	"github.com/zalando/go-keyring"
-	"golang.org/x/term"
 )
 
 const Version = "0.1.1-dev"
@@ -23,11 +24,26 @@ const Version = "0.1.1-dev"
 type CLI struct {
 	ConfigPath, Profile, OutputDir string
 	JSON, NonInteractive           bool
+	Color                          string
+	noColor                        bool
+	In                             io.Reader
 	Out, Err                       io.Writer
-	emitted                        bool
-	clientFactory                  func(string) (*SOAPClient, error)
-	tsaFactory                     func(Profile, Credentials) *TSAClient
-	revocationFetch                fetchFunc
+	emitted                        atomic.Bool
+	started, stdinUsed             bool
+	outColor                       bool
+	// Set by scanGlobalFlags before the command runs and read-only after:
+	// Main prints errors from these, or from mode once the parser has read
+	// the flags, while the command may still be running.
+	printJSON, printErrColor bool
+	mode                     atomic.Pointer[printMode]
+	echo                     echoGuard
+	ctx                      context.Context
+	cleanupMu                sync.Mutex
+	cleanups                 map[int]func()
+	cleanupID                int
+	clientFactory            func(string) (*SOAPClient, error)
+	tsaFactory               func(Profile, Credentials) *TSAClient
+	revocationFetch          fetchFunc
 }
 
 func (c *CLI) fetcher() fetchFunc {
@@ -72,35 +88,86 @@ func newReport(op string) Report {
 	return Report{SchemaVersion: 1, OperationID: fmt.Sprintf("%d", time.Now().UnixNano()), Operation: op, Version: Version, EvaluatedAt: time.Now().UTC(), Results: []FileResult{}}
 }
 func (c *CLI) emit(v any) error {
-	c.emitted = true
 	enc := json.NewEncoder(c.Out)
 	enc.SetIndent("", "  ")
-	return enc.Encode(v)
+	if e := enc.Encode(v); e != nil {
+		return stdoutError(e)
+	}
+	c.emitted.Store(true)
+	return nil
 }
+
+// Run executes the command line without printing the final error: tests and
+// embedders decide how to show it. The binary uses Main.
 func Run(ctx context.Context, args []string, out, errout io.Writer) error {
-	c := &CLI{Out: out, Err: errout}
-	root := &cobra.Command{Use: "aruba-sign", Short: "Firma remota Aruba, marche e verifica locale senza Java", Version: Version, SilenceErrors: true, SilenceUsage: true}
-	root.SetOut(out)
-	root.SetErr(errout)
+	c := &CLI{In: os.Stdin, Out: out, Err: errout}
+	c.scanGlobalFlags(args)
+	return c.run(ctx, args)
+}
+func (c *CLI) run(ctx context.Context, args []string) error {
+	c.ctx = ctx
+	root := &cobra.Command{Use: "aruba-sign", Short: "Firma remota Aruba, marche e verifica locale senza Java", Version: Version, SilenceErrors: true, SilenceUsage: true,
+		Args: unknownSubcommand,
+		RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() },
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			c.started = true
+			c.storeParsedMode()
+			if c.Color != "auto" && c.Color != "always" && c.Color != "never" {
+				return &Error{Code: 2, Kind: "usage", Message: "valore non valido per --color: usare auto, always, never"}
+			}
+			c.setColors(c.Color)
+			return nil
+		}}
+	root.SetOut(c.Out)
+	root.SetErr(c.Err)
 	root.SetArgs(args)
 	f := root.PersistentFlags()
 	f.StringVar(&c.ConfigPath, "config", "", "file configurazione profili")
 	f.StringVar(&c.Profile, "profile", "", "profilo di firma")
 	f.StringVar(&c.OutputDir, "output-dir", "", "directory output esistente")
 	f.BoolVar(&c.JSON, "json", false, "report JSON versionato")
-	f.BoolVar(&c.NonInteractive, "non-interactive", false, "non richiedere input interattivo")
+	f.BoolVar(&c.NonInteractive, "no-input", false, "non chiedere mai input (anche con ARUBA_SIGN_NO_INPUT o CI)")
+	f.BoolVar(&c.NonInteractive, "non-interactive", false, "come --no-input")
+	f.MarkHidden("non-interactive")
+	f.StringVar(&c.Color, "color", "auto", "colori: auto, always, never")
+	f.BoolVar(&c.noColor, "no-color", false, "come --color=never")
 	root.AddCommand(c.profileCommand(), c.appearanceCommand(), c.verifyCommand(false), c.verifyCommand(true), c.extractCommand(), c.doctorCommand(), c.capabilitiesCommand())
 	for _, op := range []string{"sign", "cosign", "countersign", "timestamp"} {
 		root.AddCommand(c.operationCommand(op))
 	}
-	err := root.ExecuteContext(ctx)
-	if err != nil && c.JSON && !c.emitted {
-		r := newReport("error")
-		r.Results = append(r.Results, FileResult{Outcome: "failed", Error: safeError(err)})
-		c.emit(r)
+	cmd, err := root.ExecuteContextC(ctx)
+	if err == nil || c.started {
+		return err
+	}
+	// The flags were parsed when the failure came later (wrong arguments,
+	// help or version not written): print in the mode they asked for.
+	if !flagParseError(err) {
+		c.storeParsedMode()
+	}
+	if brokenPipe(err) {
+		return stdoutError(err)
+	}
+	if _, ok := err.(*Error); !ok {
+		err = usageError(cmd, err)
 	}
 	return err
 }
+
+// say prints a one-line text result and reports a failed write.
+func (c *CLI) say(line string) error {
+	if _, e := fmt.Fprintln(c.Out, line); e != nil {
+		return stdoutError(e)
+	}
+	return nil
+}
+
+func (c *CLI) storeParsedMode() {
+	if c.noColor {
+		c.Color = "never"
+	}
+	c.mode.Store(&printMode{json: c.JSON, errColor: colorEnabled(c.Color, isTerminal(c.Err), os.Getenv)})
+}
+
 func (c *CLI) selectProfile(name string) (Profile, error) {
 	path, e := configPath(c.ConfigPath)
 	if e != nil {
@@ -123,7 +190,7 @@ func (c *CLI) selectProfile(name string) (Profile, error) {
 	return p, nil
 }
 func (c *CLI) profileCommand() *cobra.Command {
-	root := &cobra.Command{Use: "profile", Short: "Configura riferimenti ai vault, senza segreti nei file"}
+	root := &cobra.Command{Use: "profile", Short: "Configura riferimenti ai vault, senza segreti nei file", Args: unknownSubcommand, RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() }}
 	root.AddCommand(&cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		path, e := configPath(c.ConfigPath)
 		if e != nil {
@@ -132,6 +199,11 @@ func (c *CLI) profileCommand() *cobra.Command {
 		cfg, e := loadConfig(path)
 		if e != nil {
 			return e
+		}
+		// The TSA address may carry a token in its query: never print it.
+		for name, profile := range cfg.Profiles {
+			profile.TSAURL = redactURL(profile.TSAURL)
+			cfg.Profiles[name] = profile
 		}
 		return c.emit(cfg)
 	}})
@@ -164,9 +236,14 @@ func (c *CLI) profileCommand() *cobra.Command {
 			return e
 		}
 		p.DocumentTransfer = "full"
+		if tsaURL != "" {
+			if e := checkTSAURL(tsaURL); e != nil {
+				return e
+			}
+		}
 		p.TSAURL = tsaURL
 		if p.Store == "keychain" {
-			b, e := c.privateInput(fd, "Credenziali JSON (username, password, otp_uri opzionale): ")
+			b, e := c.privateInput(fd, "Credenziali JSON (username, password, otp_uri opzionale): ", "--credentials-fd")
 			if e != nil {
 				return e
 			}
@@ -192,7 +269,7 @@ func (c *CLI) profileCommand() *cobra.Command {
 			// A public TSA, or a server profile whose credentials arrive
 			// with each invocation through --credentials-fd.
 		} else {
-			return fail(2, "store", "usare 1password, keychain, oppure none (TSA pubblica o profilo server senza segreti)")
+			return fail(2, "store", "valore non valido per --store: usare 1password, keychain, oppure none (TSA pubblica o profilo server senza segreti)")
 		}
 		cfg.Profiles[name] = p
 		if cfg.Default == "" {
@@ -201,8 +278,10 @@ func (c *CLI) profileCommand() *cobra.Command {
 		if e = saveConfig(path, cfg); e != nil {
 			return e
 		}
-		fmt.Fprintln(c.Out, "Profilo configurato:", name)
-		return nil
+		if c.JSON {
+			return c.emit(map[string]any{"schema_version": 1, "profile": name, "store": p.Store})
+		}
+		return c.say("Profilo configurato: " + name)
 	}}
 	f := add.Flags()
 	f.StringVar(&p.Store, "store", "1password", "1password, keychain, oppure none (TSA pubblica o profilo server senza segreti)")
@@ -232,7 +311,7 @@ func (c *CLI) profileCommand() *cobra.Command {
 		if !ok {
 			return fail(2, "profile", "profilo non trovato")
 		}
-		b, e := c.privateInput(seedFD, "URI otpauth://totp: ")
+		b, e := c.privateInput(seedFD, "URI otpauth://totp: ", "--secret-fd")
 		if e != nil {
 			return e
 		}
@@ -249,8 +328,10 @@ func (c *CLI) profileCommand() *cobra.Command {
 		if e = saveConfig(path, cfg); e != nil {
 			return e
 		}
-		fmt.Fprintln(c.Out, "Seed TOTP salvato nel vault del sistema.")
-		return nil
+		if c.JSON {
+			return c.emit(map[string]any{"schema_version": 1, "profile": args[0], "otp_stored": true})
+		}
+		return c.say("Seed TOTP salvato nel vault del sistema.")
 	}}
 	importOTP.Flags().IntVar(&seedFD, "secret-fd", -1, "descriptor privato contenente URI otpauth")
 	var allow, defaultAppearance string
@@ -302,7 +383,7 @@ func (c *CLI) config() (string, Config, error) {
 }
 
 func (c *CLI) appearanceCommand() *cobra.Command {
-	root := &cobra.Command{Use: "appearance", Short: "Aspetti della firma visibile PAdES (es. con logo)"}
+	root := &cobra.Command{Use: "appearance", Short: "Aspetti della firma visibile PAdES (es. con logo)", Args: unknownSubcommand, RunE: func(cmd *cobra.Command, args []string) error { return cmd.Help() }}
 	var image string
 	add := &cobra.Command{Use: "add NAME", Args: cobra.ExactArgs(1), Short: "Aggiungi un aspetto, con o senza immagine", RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
@@ -358,18 +439,51 @@ func (c *CLI) appearanceCommand() *cobra.Command {
 	root.AddCommand(add, list, remove)
 	return root
 }
-func (c *CLI) privateInput(fd int, prompt string) ([]byte, error) {
+
+// privateInput reads a secret from a private descriptor, or asks for it on
+// the terminal when prompting is allowed; otherwise it names the flag to use.
+func (c *CLI) privateInput(fd int, prompt, flag string) ([]byte, error) {
 	if fd >= 0 {
 		return readFD(fd)
 	}
-	if c.NonInteractive || !term.IsTerminal(int(os.Stdin.Fd())) {
-		return nil, fail(2, "input", "serve input privato da terminale o file descriptor")
+	if !c.canPrompt() {
+		return nil, &Error{Code: 2, Kind: "input", Message: "serve un input privato e qui non si può chiedere", Hint: "passarlo con " + flag + " N (descriptor privato >= 3)"}
+	}
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	fmt.Fprint(c.Err, prompt)
-	b, e := term.ReadPassword(int(os.Stdin.Fd()))
+	b, e := c.readSecret(ctx, c.In.(*os.File))
 	fmt.Fprintln(c.Err)
+	if ctx.Err() != nil {
+		return nil, &Error{Code: 1, Kind: "cancelled", Message: "inserimento annullato"}
+	}
 	if e != nil {
 		return nil, fail(3, "input", "input privato non leggibile")
+	}
+	return b, nil
+}
+
+// readInput reads a file argument; "-" is standard input, usable once.
+func (c *CLI) readInput(path string) ([]byte, error) {
+	if path != "-" {
+		return readLimited(path)
+	}
+	if c.stdinUsed {
+		return nil, fail(2, "input", "lo standard input (-) si può usare una sola volta per comando")
+	}
+	c.stdinUsed = true
+	in := c.In
+	if in == nil {
+		in = os.Stdin
+	}
+	if isTerminal(in) && !c.JSON {
+		fmt.Fprintln(c.Err, paint(c.printErrColor, ansiDim, "hint:")+" lettura dallo standard input; terminare con Ctrl-D")
+	}
+	b, e := io.ReadAll(io.LimitReader(in, 20_000_001))
+	if e != nil || len(b) > 20_000_000 {
+		return nil, fail(2, "input", "lettura dello standard input incompleta o oltre 20 MB")
 	}
 	return b, nil
 }
@@ -381,8 +495,14 @@ func (c *CLI) verifyCommand(inspect bool) *cobra.Command {
 	var policy, roots, dataPath string
 	var offline bool
 	cmd := &cobra.Command{Use: name + " FILE...", Args: cobra.MinimumNArgs(1), Short: "Verifica firme, controfirme e marche localmente", RunE: func(cmd *cobra.Command, args []string) error {
+		if inspect && cmd.Flags().Changed("policy") {
+			return &Error{Code: 2, Kind: "usage", Message: "inspect non usa --policy", Hint: "per verificare con una policy usare aruba-sign verify --policy integrity|trusted"}
+		}
+		if !inspect && policy == "qualified" {
+			return fail(8, "policy", "policy qualified non implementata: usare integrity o trusted")
+		}
 		if !inspect && policy != "integrity" && policy != "trusted" {
-			return fail(8, "policy", "policy non supportata; qualified non implementata")
+			return &Error{Code: 2, Kind: "usage", Message: "valore non valido per --policy: usare integrity o trusted"}
 		}
 		if !inspect && policy == "trusted" && roots == "" {
 			return fail(2, "roots", "la policy trusted richiede --trust-roots con CA di firma esplicite")
@@ -396,8 +516,18 @@ func (c *CLI) verifyCommand(inspect bool) *cobra.Command {
 			opts.Policy = "integrity"
 			opts.Offline = true
 		}
+		// Refuse a second "-" before reading the first, which may never end.
+		dashes := 0
+		for _, a := range append([]string{dataPath}, args...) {
+			if a == "-" {
+				dashes++
+			}
+		}
+		if dashes > 1 {
+			return fail(2, "input", "lo standard input (-) si può usare una sola volta per comando")
+		}
 		if dataPath != "" {
-			opts.Data, e = readLimited(dataPath)
+			opts.Data, e = c.readInput(dataPath)
 			if e != nil {
 				return e
 			}
@@ -406,7 +536,7 @@ func (c *CLI) verifyCommand(inspect bool) *cobra.Command {
 		report := newReport(name)
 		code := 0
 		for _, path := range args {
-			data, e := readLimited(path)
+			data, e := c.readInput(path)
 			if e != nil {
 				return e
 			}
@@ -455,7 +585,7 @@ func (c *CLI) extractCommand() *cobra.Command {
 		if output == "" {
 			return fail(2, "output", "specificare --output")
 		}
-		b, e := readLimited(args[0])
+		b, e := c.readInput(args[0])
 		if e != nil {
 			return e
 		}
@@ -474,24 +604,61 @@ func (c *CLI) extractCommand() *cobra.Command {
 				return e
 			}
 		}
+		if output == "-" {
+			if _, e = c.Out.Write(content); e != nil {
+				return stdoutError(e)
+			}
+			return nil
+		}
 		if e = publish(output, content); e != nil {
 			return e
 		}
-		fmt.Fprintln(c.Out, output)
-		return nil
+		if c.JSON {
+			return c.emit(map[string]any{"schema_version": 1, "output": output, "output_sha256": fingerprint(content)})
+		}
+		return c.say(output)
 	}}
-	cmd.Flags().StringVar(&output, "output", "", "percorso output nuovo")
+	cmd.Flags().StringVar(&output, "output", "", "percorso output nuovo, oppure - per lo standard output")
 	return cmd
 }
 func (c *CLI) printReport(r Report) error {
 	if c.JSON {
 		return c.emit(r)
 	}
+	// Every line of the text report goes through one writer that remembers
+	// the first failure, so a lost report is an error and not a silent 0.
+	w := &errWriter{w: c.Out}
+	original := c.Out
+	c.Out = w
+	defer func() { c.Out = original }()
+	c.printText(r)
+	if w.err != nil {
+		return stdoutError(w.err)
+	}
+	c.emitted.Store(true)
+	return nil
+}
+
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (w *errWriter) Write(p []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, e := w.w.Write(p)
+	w.err = e
+	return n, e
+}
+
+func (c *CLI) printText(r Report) {
 	for _, w := range r.Warnings {
-		fmt.Fprintln(c.Out, "attenzione: "+w)
+		fmt.Fprintln(c.Out, c.outPaint(ansiYellow, "attenzione:")+" "+w)
 	}
 	for _, f := range r.Results {
-		fmt.Fprintf(c.Out, "%s: %s", f.Input, f.Outcome)
+		fmt.Fprintf(c.Out, "%s: %s", f.Input, c.outPaint(outcomeStyle(f.Outcome)+ansiBold, f.Outcome))
 		if f.Output != "" {
 			fmt.Fprintf(c.Out, " → %s", f.Output)
 		}
@@ -513,7 +680,7 @@ func (c *CLI) printReport(r Report) error {
 						c.printChecks(indent+"  marca: ", t.Checks)
 					}
 					for _, w := range s.Warnings {
-						fmt.Fprintln(c.Out, indent+"  attenzione: "+w)
+						fmt.Fprintln(c.Out, indent+"  "+c.outPaint(ansiYellow, "attenzione:")+" "+w)
 					}
 					printSignatures(s.CounterSignatures, indent+"  contro")
 				}
@@ -527,8 +694,10 @@ func (c *CLI) printReport(r Report) error {
 				fmt.Fprintln(c.Out, "  "+w)
 			}
 		}
+		for _, w := range f.Warnings {
+			fmt.Fprintln(c.Out, "  "+c.outPaint(ansiYellow, "attenzione:")+" "+w)
+		}
 	}
-	return nil
 }
 
 // printChecks names the checks that failed or could not be decided, so a
@@ -546,10 +715,10 @@ func (c *CLI) printChecks(prefix string, checks map[string]Check) {
 	sort.Strings(failed)
 	sort.Strings(unknown)
 	if len(failed) > 0 {
-		fmt.Fprintln(c.Out, prefix+"non superati: "+strings.Join(failed, ", "))
+		fmt.Fprintln(c.Out, prefix+c.outPaint(ansiRed, "non superati:")+" "+strings.Join(failed, ", "))
 	}
 	if len(unknown) > 0 {
-		fmt.Fprintln(c.Out, prefix+"non determinati: "+strings.Join(unknown, ", "))
+		fmt.Fprintln(c.Out, prefix+c.outPaint(ansiYellow, "non determinati:")+" "+strings.Join(unknown, ", "))
 	}
 }
 func (c *CLI) doctorCommand() *cobra.Command {

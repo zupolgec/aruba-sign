@@ -187,7 +187,8 @@ aruba-sign verify --policy integrity --data originale.bin originale.bin.tsr
 aruba-sign extract --output originale.bin firmato.p7m
 ```
 
-Opzioni comuni: `--profile`, `--output-dir`, `--json`, `--non-interactive`,
+Opzioni comuni: `--profile`, `--output-dir`, `--json`, `--no-input` (alias storico
+`--non-interactive`), `--color auto|always|never` (anche `--no-color`),
 `--continue-on-error`, `--dry-run`. Il default è interrompere al primo errore.
 `--dry-run` prepara il manifest e controlla input/output senza firma, marche o OTP;
 eventuali controlli di rete devono essere espliciti. La modalità timestamp è impostata dal comando; non viene ereditata dal profilo.
@@ -204,13 +205,45 @@ Nomi: firma CAdES `input.ext.p7m`; firma PAdES `input.signed.pdf`; cosign
 Collisioni di nomi e destinazioni si rilevano per tutto il batch prima dell'OTP.
 Nessuna sovrascrittura automatica e nessuna opzione `--in-place` nella v1.
 
-Exit code: `0` operazione riuscita/policy soddisfatta; `2` uso/config/input errati;
+Exit code: `0` operazione riuscita/policy soddisfatta; `1` errore imprevisto o
+stdout chiuso prima della fine del risultato (in silenzio se il lettore se n'è
+andato, come con `| head`); `2` uso/config/input errati;
 `3` autenticazione/OTP; `4` trasporto, rifiuto provider o esito remoto sconosciuto; `5` verifica invalida;
-`6` verifica indeterminata; `7` batch parziale; `8` operazione/capacità non supportata.
+`6` verifica indeterminata; `7` batch parziale; `8` operazione/capacità non supportata;
+`130` Ctrl-C, `143` SIGTERM. Al primo segnale il comando annulla e ha 5 secondi per
+chiudere riportando cosa è successo; un secondo segnale esce subito, ripristinando il
+terminale e rilasciando il lock del profilo. Se il comando termina con successo
+nonostante il segnale esce 0, perché un codice di errore inviterebbe a ripetere una
+firma già fatta. In un batch, un file la cui risposta Aruba o TSA si è persa, non è
+leggibile o è un 2xx diverso da 200 dopo l'invio ha `outcome: unknown` e l'uscita è 4
+anche se altri file sono riusciti; lo stesso vale (`error_kind: issued_not_saved`) se
+il servizio ha emesso il risultato ma non è stato possibile salvarlo, o se una
+controfirma è stata scartata perché la marca richiesta non è arrivata. Solo un rifiuto
+RFC 3161 ben formato (stato 2, senza token) è un fallimento normale. La directory di
+destinazione si prova prima di firmare (scrittura e hard link); se non si riesce a scrivere il report su stdout dopo un invio l'uscita è 4.
 La policy `integrity` può uscire 0 con trust non verificato, ma il report deve dire
 `policy=integrity` e non qualificare il documento come fidato.
 
 JSON versionato (`schema_version=1`) su stdout; progressi sanitizzati su stderr.
+Con `--json`: se il comando ha già prodotto un report (verifica, batch, anche
+parziale o fallito) il report su stdout porta l'esito e stderr resta vuoto; un errore
+prima del report lascia stdout vuoto e scrive su stderr un solo oggetto
+`{"schema_version":1,"error":{"kind","message","hint","exit_code"}}`. Nessun prompt,
+riga di stato o avviso isolato in modalità JSON. In modalità testo gli errori iniziano
+con `error:` e, se c'è, la correzione con `hint:`; opzioni e valori sbagliati sono
+nominati; il valore di un'opzione non riconosciuta non viene ripetuto e per le scelte
+chiuse (`--policy`, `--format`, `--color`) sono elencate quelle valide. `--policy`
+diversa da integrity/trusted esce 2, `qualified` 8. Con `--json` anche `profile add`,
+`profile import-otp` ed `extract` restituiscono un oggetto (`extract --output -`
+scrive i byte del contenuto). Input interattivi solo con stdin e stderr su
+terminale e senza `--no-input`, `--json`, `ARUBA_SIGN_NO_INPUT` o `CI`; altrimenti
+uscita 2 con il flag da usare (`--otp-fd`, `--credentials-fd`, `--secret-fd`).
+`-` come file per `verify`, `inspect`, `extract` e `--data` legge lo standard input
+(una volta per comando); `extract --output -` scrive sullo standard output. Le
+operazioni di firma e marca rifiutano `-` (uscita 2): un file con quel nome si indica
+come `./-`.
+Colori solo nell'output testuale: `--color`, poi `NO_COLOR`, `FORCE_COLOR`,
+`TERM=dumb`, infine terminale sì/no, valutati per stdout e stderr separatamente.
 Schemi di riferimento: [configurazione](CONFIG.schema.json),
 [report delle operazioni documentali](REPORT.schema.json). `doctor`, `capabilities`
 e gestione profili producono oggetti diagnostici separati, non report documentali.

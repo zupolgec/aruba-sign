@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +28,9 @@ type fakeAruba struct {
 	tsa               TSAClient
 	calls             map[string]int
 	signCalls, failAt int
+	truncateAt        int // sign call whose response breaks after the server got it
+	gatewayErrorAt    int // sign call answered 504 by a gateway after forwarding
+	gatewayStatus     int // status for gatewayErrorAt, 504 when zero
 	serverOffset      time.Duration
 	cmsDefect         string // pkcs7signhash: "oversize" or "digest"
 }
@@ -130,8 +134,93 @@ func (f *fakeAruba) roundtrip(req *http.Request) (*http.Response, error) {
 	if f.serverOffset != 0 {
 		h.Set("Date", time.Now().Add(f.serverOffset).UTC().Format(http.TimeFormat))
 	}
-	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(response)), Header: h}, nil
+	if f.gatewayErrorAt != 0 && f.signCalls == f.gatewayErrorAt && strings.HasPrefix(op.XMLName.Local, "pkcs7sign") {
+		status := f.gatewayStatus
+		if status == 0 {
+			status = 504
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("")), Header: h}, nil
+	}
+	var body io.Reader = bytes.NewReader(response)
+	if f.truncateAt != 0 && f.signCalls == f.truncateAt && strings.HasPrefix(op.XMLName.Local, "pkcs7sign") {
+		body = io.MultiReader(bytes.NewReader(response[:len(response)/2]), errorReader{})
+	}
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(body), Header: h}, nil
 }
+
+type errorReader struct{}
+
+func (errorReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+// A response lost after Aruba received the request may hide a signature that
+// was issued: the item is unknown, says so in the report, and the batch
+// exits 4 even when other files succeeded or the manifest cannot be saved.
+func TestLostResponseIsUnknownOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		setup    func(*fakeAruba)
+		manifest bool
+	}{
+		{"truncated body", func(f *fakeAruba) { f.truncateAt = 2 }, false},
+		{"gateway 504", func(f *fakeAruba) { f.gatewayErrorAt = 2 }, false},
+		{"accepted 202 without result", func(f *fakeAruba) { f.gatewayErrorAt, f.gatewayStatus = 2, 202 }, false},
+		{"truncated body and lost manifest", func(f *fakeAruba) { f.truncateAt = 2 }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, f, dir := integrationCLI(t)
+			tc.setup(f)
+			var paths []string
+			for _, name := range []string{"a", "b", "c"} {
+				path := filepath.Join(dir, name)
+				os.WriteFile(path, []byte(name), 0600)
+				paths = append(paths, path)
+			}
+			args := []string{"--continue-on-error"}
+			if tc.manifest {
+				logs := filepath.Join(dir, "logs")
+				os.Mkdir(logs, 0700)
+				c.clientFactory = func(string) (*SOAPClient, error) {
+					os.Remove(logs)
+					return f.client(), nil
+				}
+				args = append(args, "--manifest", filepath.Join(logs, "m.json"))
+			}
+			e := executeOperation(c, "sign", append(args, paths...)...)
+			if ExitCode(e) != 4 {
+				t.Fatal("want exit 4, got", e)
+			}
+			var report Report
+			if json.Unmarshal(c.Out.(*bytes.Buffer).Bytes(), &report) != nil || len(report.Results) != 3 {
+				t.Fatal("report", c.Out)
+			}
+			r := report.Results
+			if r[0].Outcome != "completed" || r[1].Outcome != "unknown" || r[2].Outcome != "completed" || len(r[1].Warnings) == 0 {
+				t.Fatalf("results %+v", r)
+			}
+			if f.calls["pkcs7signV2"] != 3 {
+				t.Fatal("unknown item retried", f.calls)
+			}
+		})
+	}
+}
+
+func TestReportWriteFailureWarnsAgainstRetry(t *testing.T) {
+	for _, machine := range []bool{true, false} {
+		c, _, dir := integrationCLI(t)
+		c.JSON = machine
+		path := filepath.Join(dir, "a")
+		os.WriteFile(path, []byte("a"), 0600)
+		c.Out = failingWriter{}
+		e := executeOperation(c, "sign", path)
+		if ExitCode(e) != 4 || !strings.Contains(safeError(e), "stdout") || c.emitted.Load() {
+			t.Fatal("lost report must say the signature may exist:", machine, e)
+		}
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 func integrationCLI(t *testing.T) (*CLI, *fakeAruba, string) {
 	t.Helper()
 	dir := t.TempDir()

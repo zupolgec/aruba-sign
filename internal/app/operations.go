@@ -9,10 +9,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
 )
+
+// unknownOutcomeWarning tells which service may have acted: the TSA errors
+// are no_response, Aruba's are the others.
+func unknownOutcomeWarning(e error) string {
+	if errorKind(e) == "issued_not_saved" {
+		return "il servizio ha già emesso il risultato, che non è stato salvato; non ripetere questo file prima di aver controllato"
+	}
+	if errorKind(e) == "no_response" {
+		return "esito remoto sconosciuto: la TSA potrebbe aver emesso la marca; non ripetere questo file prima di aver controllato"
+	}
+	return "esito remoto sconosciuto: Aruba potrebbe aver firmato; non ripetere questo file prima di aver controllato"
+}
 
 func (c *CLI) operationCommand(operation string) *cobra.Command {
 	var format, mode, target, tsaName, sessionMode, manifest string
@@ -26,13 +39,13 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 			return fail(2, "batch", "massimo 64 file per batch")
 		}
 		if mode != "auto" && mode != "required" && mode != "off" {
-			return fail(2, "timestamp_mode", "usare auto, required oppure off")
+			return fail(2, "timestamp_mode", "valore non valido per --timestamp: usare auto, required oppure off")
 		}
 		if operation != "timestamp" && format != "cades" && format != "pades" {
-			return fail(2, "format", "usare cades oppure pades")
+			return fail(2, "format", "valore non valido per --format: usare cades oppure pades")
 		}
 		if operation == "timestamp" && format != "cades" && format != "pades" && format != "tsr" && format != "tsd" {
-			return fail(2, "format", "formato timestamp non valido")
+			return fail(2, "format", "valore non valido per --format: usare tsr, tsd, cades oppure pades")
 		}
 		if operation == "countersign" && format != "cades" {
 			return fail(8, "pades_counter", "per PDF usare cosign; controfirma PAdES non supportata")
@@ -50,13 +63,38 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 			return fail(8, "timestamp_off", "il provider non garantisce assenza di marca; modalità off non supportata")
 		}
 		if sessionMode != "auto" && sessionMode != "per-file" {
-			return fail(2, "session", "usare auto oppure per-file")
+			return fail(2, "session", "valore non valido per --session: usare auto oppure per-file")
 		}
 		if otpFD >= 0 && manualOTP {
 			return fail(2, "otp", "scegliere --manual-otp oppure --otp-fd")
 		}
+		if manualOTP && !c.canPrompt() {
+			return &Error{Code: 2, Kind: "otp", Message: "--manual-otp richiede un terminale interattivo", Hint: "passare l'OTP con --otp-fd N (descriptor privato >= 3)"}
+		}
 		if otpFD >= 0 && sessionMode == "per-file" && len(args) > 1 {
 			return fail(2, "otp_fd", "--otp-fd contiene un solo codice: usare session auto o OTP manuali per file")
+		}
+		if cmd.Flags().Changed("otp-fd") && otpFD < 3 {
+			return fail(2, "otp_fd", "valore non valido per --otp-fd: usare un descriptor privato >= 3")
+		}
+		// Check the descriptors now: the runtime owns some of them, and a
+		// missing one must stop the command before anything is sent.
+		if cmd.Flags().Changed("otp-fd") {
+			if e := checkPrivateFD(otpFD); e != nil {
+				return e
+			}
+		}
+		if cmd.Flags().Changed("credentials-fd") && credentialsFD >= 3 {
+			if e := checkPrivateFD(credentialsFD); e != nil {
+				return e
+			}
+		}
+		for _, a := range args {
+			// "-" means stdin elsewhere: never let it silently pick a file of
+			// that name for an irreversible operation.
+			if a == "-" {
+				return &Error{Code: 2, Kind: "input", Message: operation + " non legge lo standard input", Hint: "per un file che si chiama - usare ./-"}
+			}
 		}
 		useCredentialsFD := cmd.Flags().Changed("credentials-fd")
 		if useCredentialsFD {
@@ -222,6 +260,9 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		getCode := func(previous string) (string, error) {
 			lastUsed := lastOTPUse(otpUsed)
 			notify := func(wait time.Duration) {
+				if c.JSON {
+					return
+				}
 				fmt.Fprintf(c.Err, "OTP di questa finestra già usato: attendo il prossimo codice (%s)\n", wait)
 			}
 			if manualOTP {
@@ -247,7 +288,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				otpFDUsed = true
 			}
 			if otpFD >= 0 || manualOTP {
-				b, e := c.privateInput(otpFD, "OTP: ")
+				b, e := c.privateInput(otpFD, "OTP: ", "--otp-fd")
 				if e != nil {
 					return "", e
 				}
@@ -291,6 +332,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				return e
 			}
 			defer unlock()
+			defer c.onForcedExit(unlock)()
 			if otpUsed, e = otpUsedPath(c.ConfigPath, account); e != nil {
 				return e
 			}
@@ -324,14 +366,19 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 					return e
 				}
 				defer func() {
+					// Up to 10 s normally; once a signal arrives, even in the
+					// middle of the close, at most 2 s more, inside Main's grace.
 					closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 					defer cancel()
+					stop := context.AfterFunc(ctx, func() { time.AfterFunc(2*time.Second, cancel) })
+					defer stop()
 					client.Close(closeCtx, creds, session)
 				}()
 			}
 		}
 		hadError := false
 		success := false
+		unknownOutcome := false
 		var lastError error
 		for index, in := range inputs {
 			if ctx.Err() != nil {
@@ -442,7 +489,13 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				}
 				if e == nil {
 					result.Verification = &v
-					e = publish(in.Output, output)
+					if e = publish(in.Output, output); e != nil {
+						what := "firma emessa ma non salvata"
+						if operation == "timestamp" {
+							what = "marca emessa ma non salvata"
+						}
+						e = issuedNotSaved(what, e)
+					}
 				}
 			}
 			if e != nil {
@@ -462,6 +515,11 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				if ae, ok := e.(*Error); ok {
 					result.ErrorKind = ae.Kind
 				}
+				if remoteOutcomeUnknown(e) {
+					result.Outcome = "unknown"
+					result.Warnings = append(result.Warnings, unknownOutcomeWarning(e))
+					unknownOutcome = true
+				}
 				hadError = true
 			} else {
 				result.Output = in.Output
@@ -478,14 +536,37 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 			}
 			e = nil
 		}
-		if e = c.printReport(report); e != nil {
-			return e
-		}
+		printError := c.printReport(report)
+		// The manifest is the other way to recover the results: write it
+		// even when stdout is gone.
+		manifestLost := false
 		if manifest != "" {
 			b, _ := json.MarshalIndent(report, "", "  ")
-			if e = publish(manifest, append(b, '\n')); e != nil {
-				return fail(7, "manifest_output", "risultati già riportati; impossibile salvare il manifest, non ripetere le firme")
+			manifestLost = publish(manifest, append(b, '\n')) != nil
+		}
+		if printError != nil {
+			for _, r := range report.Results {
+				if r.Outcome != "not_attempted" && r.Outcome != "planned" {
+					hint := "controllare i file di output prima di ripetere"
+					if manifest != "" && !manifestLost {
+						hint = "i risultati sono nel manifest " + manifest
+					}
+					return &Error{Code: 4, Kind: "report_output", Message: "risultato non scritto su stdout: le firme potrebbero essere già state emesse", Hint: hint}
+				}
 			}
+			return printError
+		}
+		// An unknown remote outcome outranks every other failure, a lost
+		// manifest included: it is the one that forbids a retry.
+		if unknownOutcome {
+			message := "esito remoto da controllare: il servizio potrebbe aver già firmato o marcato uno o più file"
+			if manifestLost {
+				message += "; anche il manifest non è stato salvato"
+			}
+			return &Error{Code: 4, Kind: "remote_outcome_unknown", Message: message, Hint: "non ripetere i file con outcome unknown prima di aver controllato il risultato con l'assistenza o sul servizio"}
+		}
+		if manifestLost {
+			return fail(7, "manifest_output", "risultati già riportati; impossibile salvare il manifest, non ripetere le firme")
 		}
 		if hadError {
 			if success {
@@ -577,7 +658,11 @@ func profileLock(config, name string) (func(), error) {
 		return nil, fail(3, "locked", "profilo già in uso o lock residuo; verificare prima di rimuoverlo")
 	}
 	f.Close()
-	return func() { os.Remove(lock) }, nil
+	// Main's forced exit and the command's own defer may both release the
+	// lock: only the first removal may run, or it could delete a lock that
+	// another process took in between.
+	var once sync.Once
+	return func() { once.Do(func() { os.Remove(lock) }) }, nil
 }
 func preservesSignatures(before, after []SignatureReport) bool {
 	for _, b := range before {
@@ -726,4 +811,20 @@ func clockSkewWarning(s *SOAPClient) string {
 		dir = "indietro"
 	}
 	return fmt.Sprintf("clock_skew: l'orologio locale è %s di %s rispetto al server Aruba; ora visibile, signingTime e OTP potrebbero essere errati", dir, s.ClockSkew.Abs())
+}
+
+// remoteOutcomeUnknown says whether Aruba may have acted on a request whose
+// answer was lost or unreadable: such an item must not be signed again.
+func remoteOutcomeUnknown(e error) bool {
+	switch errorKind(e) {
+	case "remote_outcome_unknown", "response", "xml", "no_response", "issued_not_saved":
+		return true
+	}
+	return false
+}
+
+// issuedNotSaved marks a failure that came after the service had already
+// signed: repeating would sign again, so it counts as an unknown outcome.
+func issuedNotSaved(what string, e error) error {
+	return &Error{Code: 4, Kind: "issued_not_saved", Message: what + ": " + safeError(e), Hint: "non ripetere prima di aver controllato; correggere la causa e firmare di nuovo solo se serve davvero"}
 }

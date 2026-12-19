@@ -105,25 +105,43 @@ Other operations:
   does not mean the signer is trusted. `--policy trusted` (default) needs
   `--trust-roots ca.pem`.
 - Detached `.tsr`: `aruba-sign verify --policy integrity --data ORIGINAL FILE.tsr`.
-- `aruba-sign extract --output OUT FILE.p7m`: recover the original content.
+- `aruba-sign extract --output OUT FILE.p7m`: recover the original content
+  (`--output -` writes it to stdout; `-` as FILE reads stdin, also for verify/inspect;
+  sign, cosign, countersign and timestamp refuse `-`).
 
 Explain `indeterminate` honestly: missing evidence, not a valid signature.
 In a PDF, `later_revisions: failed` on a signature means the document was changed
 after it (the warning names what); `latest_revision_covered: failed` means changes
 after the last signature. Signature `warnings` report accepted non-conforming forms.
 
-## Exit codes
+## Exit codes and errors
+
+With `--json`, a command that produced a report (verify, inspect, sign batches, even
+failed or partial) puts it on stdout and leaves stderr empty. An error before any
+report leaves stdout empty and writes one object on stderr:
+`{"schema_version":1,"error":{"kind","message","hint","exit_code"}}`; `hint`, when not
+empty, names the fix (otherwise the message does). Results with `outcome: unknown`
+carry a warning in `results[].warnings`. `--json` never prompts: `--manual-otp` fails
+with exit 2, use `--otp-fd`. Always pass `--no-input` (or set `ARUBA_SIGN_NO_INPUT=1`)
+when running unattended.
 
 - 0 ok.
-- 2 usage/config/input, also OTP prompt cancelled; after a real signing attempt it can
-  also mean the output could not be saved.
+- 1 unexpected error, or stdout closed before the result was written.
+- 2 usage/config/input, including an output directory that cannot be written (checked
+  before signing) and a `--*-fd` descriptor that was not actually passed (open it,
+  e.g. `3< file`; a terminal is refused). An unreadable private input (OTP, credentials) exits 3.
 - 3 authentication/OTP, profile lock or expired certificate.
 - 4 transport, provider refusal (wrong password/OTP included) or unknown remote
   outcome: never retry.
 - 5 verification invalid, also an unsigned file given to verify/inspect.
 - 6 indeterminate.
-- 7 partial batch or manifest not saved: check `results[]`.
+- 7 partial batch or manifest not saved: check `results[]`. A result with
+  `outcome: unknown` (Aruba's or the TSA's answer lost after sending, or
+  `error_kind: issued_not_saved`: issued but not saved) makes the exit 4 instead: never
+  sign that file again without checking.
 - 8 unsupported.
+- 130 / 143 interrupted by Ctrl-C / SIGTERM: if a signature may have been sent,
+  check the output before any retry.
 
 On exit 3 run `aruba-sign doctor` (no OTP generated) and tell the user what it says
 (vault locked, profile lock held, certificate expired). Retry only if the user asks.

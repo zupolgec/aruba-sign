@@ -389,6 +389,9 @@ func readFD(fd int) ([]byte, error) {
 	if fd < 3 {
 		return nil, fail(2, "secret_fd", "usare un file descriptor privato >= 3")
 	}
+	if e := checkPrivateFD(fd); e != nil {
+		return nil, e
+	}
 	f := os.NewFile(uintptr(fd), "secret")
 	if f == nil {
 		return nil, fail(2, "secret_fd", "descriptor non valido")
@@ -399,4 +402,36 @@ func readFD(fd int) ([]byte, error) {
 		return nil, fail(2, "secret_fd", "input segreto non valido")
 	}
 	return b, nil
+}
+
+// checkTSAURL refuses TSA addresses that would put a secret in the profile
+// file: credentials belong in the vault, not in the URL.
+func checkTSAURL(raw string) error {
+	u, e := url.Parse(raw)
+	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.Fragment != "" {
+		return fail(2, "tsa_url", "valore non valido per --tsa-url: serve un indirizzo https://")
+	}
+	if u.User != nil {
+		return &Error{Code: 2, Kind: "tsa_url", Message: "--tsa-url non può contenere utente o password", Hint: "salvare le credenziali TSA nel vault del profilo"}
+	}
+	return nil
+}
+
+// redactURL hides the userinfo and the whole query of an address shown to the user.
+func redactURL(raw string) string {
+	u, e := url.Parse(raw)
+	if e != nil {
+		if raw == "" {
+			return ""
+		}
+		return "[nascosto]"
+	}
+	if u.User != nil {
+		u.User = url.User("[nascosto]")
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		// The whole query: a bare token parses as a key, not a value.
+		u.RawQuery, u.ForceQuery = "[nascosto]", false
+	}
+	return u.String()
 }

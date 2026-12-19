@@ -8,6 +8,7 @@ import (
 	"encoding/asn1"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -504,7 +505,8 @@ func publicRequest(ctx context.Context, address, method string, body []byte, con
 		}
 		ips, e := net.DefaultResolver.LookupIPAddr(ctx, host)
 		if e != nil {
-			return nil, e
+			// Nothing was sent yet: a local failure, not an unknown outcome.
+			return nil, fail(4, "network", "nome del servizio non risolto")
 		}
 		for _, a := range ips {
 			ip := a.IP
@@ -529,16 +531,26 @@ func publicRequest(ctx context.Context, address, method string, body []byte, con
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	resp, e := client.Do(req)
+	var refused *Error
+	if errors.As(e, &refused) && refused.Kind == "network" {
+		// Refused locally before connecting: nothing was sent.
+		return nil, refused
+	}
 	if e != nil {
-		return nil, fail(4, "network", "servizio di verifica/marca non raggiungibile; nessun retry")
+		// The request may have reached the service: a timestamp may exist.
+		return nil, fail(4, "no_response", "servizio di verifica/marca senza risposta; nessun retry")
 	}
 	defer resp.Body.Close()
+	// 5xx from a gateway, or 2xx other than 200, may hide a mark issued.
+	if resp.StatusCode >= 500 || resp.StatusCode > 200 && resp.StatusCode < 300 {
+		return nil, fail(4, "no_response", "servizio di verifica/marca: HTTP "+strconv.Itoa(resp.StatusCode)+", esito sconosciuto")
+	}
 	if resp.StatusCode != 200 {
 		return nil, fail(4, "http", "servizio di verifica/marca: HTTP "+strconv.Itoa(resp.StatusCode))
 	}
 	b, e := io.ReadAll(io.LimitReader(resp.Body, 4_000_001))
 	if e != nil || len(b) > 4_000_000 {
-		return nil, fail(4, "response", "risposta di verifica/marca incompleta o troppo grande")
+		return nil, fail(4, "no_response", "risposta di verifica/marca incompleta o troppo grande")
 	}
 	return b, nil
 }
