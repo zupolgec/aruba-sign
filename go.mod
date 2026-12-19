@@ -26,3 +26,7 @@ require (
 )
 
 replace github.com/digitorus/pdf => ./third_party/pdf
+
+// Old Adobe self-signed credentials carry negative serial numbers: verify
+// them and report the defect instead of failing to parse the CMS.
+godebug x509negativeserial=1

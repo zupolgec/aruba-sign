@@ -182,9 +182,11 @@ e aggiunge catena e revoca. Non eredita le CA TLS del sistema. I certificati con
 EKU limitato a TLS, codice o email non sono credenziali documentali accettate.
 Un'evidenza mancante produce `indeterminate`, non un successo. `--offline`
 impedisce i download. Qualificazione UE/QES, validazione storica completa e livelli
-LT/LTA non sono implementati. I PDF con più revisioni possono avere firme
-crittograficamente integre e analisi semantica DocMDP/FieldMDP indeterminata:
-il report conserva questa distinzione, anche quando una nuova firma è stata emessa.
+LT/LTA non sono implementati. Nei PDF con più firme ogni firma è verificata sulla
+sua revisione, e le revisioni successive possono aggiungere solo altre firme valide
+e dati di verifica: ogni altra modifica rende la firma precedente non valida
+(`later_revisions`). Il report testuale elenca i controlli non superati e gli avvisi
+di ogni firma, ad esempio forme RSA non conformi accettate per compatibilità.
 
 ## Marche autonome
 

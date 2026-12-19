@@ -55,6 +55,7 @@ type buffer struct {
 	key         []byte
 	useAES      bool
 	objptr      objptr
+	rawString   bool // next string token is not decrypted
 }
 
 // newBuffer returns a new buffer reading from r at the given offset.
@@ -449,6 +450,8 @@ func (b *buffer) readObject() object {
 		}
 	}
 
+	raw := b.rawString
+	b.rawString = false
 	b.depth++
 	b.objects++
 	defer func() { b.depth-- }()
@@ -474,7 +477,7 @@ func (b *buffer) readObject() object {
 		return nil
 	}
 
-	if str, ok := tok.(string); ok && b.key != nil && b.objptr.id != 0 {
+	if str, ok := tok.(string); ok && b.key != nil && b.objptr.id != 0 && !raw {
 		tok = decryptString(b.key, b.useAES, b.objptr, str)
 	}
 
@@ -535,7 +538,15 @@ func (b *buffer) readDict() object {
 			b.errorf("unexpected non-name key %T(%v) parsing dictionary", tok, tok)
 			continue
 		}
+		// A signature dictionary's /Contents is never encrypted (PDF 32000-1
+		// §7.6.1): read it as is, and decrypt it below if this dictionary
+		// turns out not to be a signature.
+		b.rawString = n == "Contents"
 		x[n] = b.readObject()
+		b.rawString = false
+	}
+	if s, ok := x["Contents"].(string); ok && b.key != nil && b.objptr.id != 0 && x["ByteRange"] == nil {
+		x["Contents"] = decryptString(b.key, b.useAES, b.objptr, s)
 	}
 
 	if !b.allowStream {

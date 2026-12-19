@@ -35,7 +35,8 @@ func pdfModificationAllowed(data []byte) (err error) {
 }
 
 // Permit a very narrow unsigned update: the complete reachable document graph
-// and Info dictionary must be semantically identical, excluding only root DSS.
+// and Info dictionary must be semantically identical, excluding only root DSS
+// and a refreshed Info ModDate.
 // This is deliberately not a general DocMDP/FieldMDP validator.
 func dssOnlyUpdate(data []byte, signedEnd int64) (equal bool, err error) {
 	defer func() {
@@ -58,22 +59,36 @@ func dssOnlyUpdate(data []byte, signedEnd int64) (equal bool, err error) {
 	if current.Trailer().Key("Root").Key("DSS").IsNull() {
 		return false, fail(5, "pdf_revision", "revisione finale senza DSS")
 	}
-	visited := map[string]bool{}
-	budget := 100_000
 	oldRoot, currentRoot := old.Trailer().Key("Root"), current.Trailer().Key("Root")
-	allowDefaults := defaultsCannotRender(oldRoot.Key("AcroForm"), oldRoot) && defaultsCannotRender(currentRoot.Key("AcroForm"), currentRoot)
-	same := func(key string, skipDSS bool) (bool, error) {
+	c := &revisionCompare{visited: map[string]bool{}, budget: 100_000, roots: [2]pdf.Value{oldRoot, currentRoot}}
+	c.allowDefaults = defaultsCannotRender(oldRoot.Key("AcroForm"), oldRoot) && defaultsCannotRender(currentRoot.Key("AcroForm"), currentRoot)
+	same := func(key string) (bool, error) {
 		indirect := old.Trailer().KeyIsRef(key) && current.Trailer().KeyIsRef(key)
-		return pdfEqual(old.Trailer().Key(key), current.Trailer().Key(key), key, skipDSS, indirect, allowDefaults, visited, &budget, 0)
+		return c.equal(old.Trailer().Key(key), current.Trailer().Key(key), key, indirect, 0)
 	}
-	ok, e := same("Root", true)
+	ok, e := same("Root")
 	if e != nil || !ok {
 		return false, e
 	}
-	if arubaInfoCollision(old, current, allowDefaults) {
+	if arubaInfoCollision(old, current, c.allowDefaults) {
 		return true, nil
 	}
-	return same("Info", false)
+	// A DSS revision may create /Info just to hold the modification date.
+	if oldInfo, info := old.Trailer().Key("Info"), current.Trailer().Key("Info"); oldInfo.IsNull() && info.Kind() == pdf.Dict {
+		keys := info.Keys()
+		return len(keys) == 1 && keys[0] == "ModDate" && info.Key("ModDate").Kind() == pdf.String, nil
+	}
+	return same("Info")
+}
+
+type revisionCompare struct {
+	allowDefaults bool
+	visited       map[string]bool
+	budget        int
+	// The catalogs of the two revisions: wherever the pair is reached (the
+	// trailer, or a certification signature's /Reference /Data), only its
+	// DSS may differ.
+	roots [2]pdf.Value
 }
 
 // arubaInfoCollision recognises a numbering defect in Aruba output: the signed
@@ -107,9 +122,11 @@ func arubaInfoCollision(old, current *pdf.Reader, allowDefaults bool) bool {
 	}
 	return true
 }
-func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect, allowDefaults bool, visited map[string]bool, budget *int, depth int) (bool, error) {
-	*budget = *budget - 1
-	if *budget < 0 || depth > 64 {
+func (c *revisionCompare) equal(a, b pdf.Value, path string, indirect bool, depth int) (bool, error) {
+	c.budget--
+	// Linked structures such as bookmark chains (/Next) are deep; the
+	// object budget, not the depth, bounds the work.
+	if c.budget < 0 || depth > 10_000 {
 		return false, fail(5, "pdf_revision", "limite confronto revisioni superato")
 	}
 	if a.Kind() != b.Kind() {
@@ -118,22 +135,27 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect, allowDefaults bool
 	// Only pairs of indirect objects are memoized: they are compared once,
 	// which also stops cycles. Inline values are compared in full at every
 	// occurrence; they are bounded by the size of their containing object.
+	skipDSS := path == "Root" && depth == 0 || indirect && a.GetPtr() == c.roots[0].GetPtr() && b.GetPtr() == c.roots[1].GetPtr()
 	if indirect && (a.Kind() == pdf.Dict || a.Kind() == pdf.Array || a.Kind() == pdf.Stream) {
-		key := fmt.Sprintf("%v|%v|%t|%t", a.GetPtr(), b.GetPtr(), skipDSS, path == "Root.AcroForm")
-		if visited[key] {
+		key := fmt.Sprintf("%v|%v|%t", a.GetPtr(), b.GetPtr(), path == "Root.AcroForm")
+		if c.visited[key] {
 			return true, nil
 		}
-		visited[key] = true
+		c.visited[key] = true
 	}
 	switch a.Kind() {
 	case pdf.Dict, pdf.Stream:
 		filterKeys := func(v pdf.Value) []string {
 			var keys []string
 			for _, k := range v.Keys() {
-				if path == "Root.AcroForm" && (k == "DA" || k == "DR") && allowDefaults {
+				if path == "Root.AcroForm" && (k == "DA" || k == "DR") && c.allowDefaults {
 					continue
 				}
 				if skipDSS && k == "DSS" {
+					continue
+				}
+				// Saving validation data refreshes the modification date.
+				if path == "Info" && k == "ModDate" && v.Key(k).Kind() == pdf.String {
 					continue
 				}
 				keys = append(keys, k)
@@ -145,7 +167,7 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect, allowDefaults bool
 			return false, fail(5, "pdf_revision", "struttura PDF differente: "+path+keyChanges(ak, bk))
 		}
 		for _, k := range ak {
-			ok, e := pdfEqual(a.Key(k), b.Key(k), path+"."+k, false, a.KeyIsRef(k) && b.KeyIsRef(k), allowDefaults, visited, budget, depth+1)
+			ok, e := c.equal(a.Key(k), b.Key(k), path+"."+k, a.KeyIsRef(k) && b.KeyIsRef(k), depth+1)
 			if e != nil || !ok {
 				return false, e
 			}
@@ -175,7 +197,7 @@ func pdfEqual(a, b pdf.Value, path string, skipDSS, indirect, allowDefaults bool
 			return false, fail(5, "pdf_revision", "struttura PDF differente: "+path)
 		}
 		for i := 0; i < a.Len(); i++ {
-			ok, e := pdfEqual(a.Index(i), b.Index(i), path+"["+strconv.Itoa(i)+"]", false, a.IndexIsRef(i) && b.IndexIsRef(i), allowDefaults, visited, budget, depth+1)
+			ok, e := c.equal(a.Index(i), b.Index(i), path+"["+strconv.Itoa(i)+"]", a.IndexIsRef(i) && b.IndexIsRef(i), depth+1)
 			if e != nil || !ok {
 				return false, e
 			}

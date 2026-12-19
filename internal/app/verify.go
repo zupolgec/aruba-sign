@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/digitorus/pdf"
@@ -43,6 +44,7 @@ type SignatureReport struct {
 	RevisionEnd       int64             `json:"revision_end,omitempty"`
 	CoversCurrent     bool              `json:"covers_current_revision"`
 	CAdES             bool              `json:"cades_attributes"`
+	Warnings          []string          `json:"warnings,omitempty"`
 }
 type TimestampReport struct {
 	TokenSHA256 string           `json:"token_sha256"`
@@ -178,11 +180,15 @@ func verifySigners(ctx context.Context, sd cmsSigned, p *pkcs7.PKCS7, content []
 		}
 		q.Signers = p.Signers[index : index+1]
 		// CurrentTime prevents pkcs7 from using the unauthenticated trust of signingTime.
+		report.Checks["signature"] = Passed
 		if q.VerifyWithOpts(x509.VerifyOptions{CurrentTime: opts.At}) != nil {
-			report.Checks["signature"] = Failed
-		} else {
-			report.Checks["signature"] = Passed
+			if ok, warning := verifySignerCompat(si, cert, content); !ok {
+				report.Checks["signature"] = Failed
+			} else if warning != "" {
+				report.Warnings = append(report.Warnings, warning)
+			}
 		}
+		report.Warnings = append(report.Warnings, signerWarnings(cert)...)
 		if e := validateBinding(si, cert); e != nil {
 			report.Checks["certificate_binding"] = Failed
 		} else if !bindingPresent(si) {
@@ -541,6 +547,10 @@ type pdfEnvelope struct {
 	CMS, Content []byte
 	RevisionEnd  int64
 	Timestamp    bool
+	// Key names the signature dictionary; DocMDP is the certification
+	// permission P (0 for an ordinary signature).
+	Key    string
+	DocMDP int64
 }
 
 func pdfEnvelopes(data []byte) (out []pdfEnvelope, err error) {
@@ -555,11 +565,8 @@ func pdfEnvelopes(data []byte) (out []pdfEnvelope, err error) {
 		return nil, fail(5, "pdf", "PDF non valido")
 	}
 	visited := map[string]bool{}
-	for _, x := range rdr.Xref() {
-		v := rdr.Resolve(x.Ptr(), x.Ptr())
-		if v.Key("Type").Name() != "Sig" && v.Key("Type").Name() != "DocTimeStamp" && (v.Key("ByteRange").IsNull() || v.Key("Contents").IsNull()) {
-			continue
-		}
+	values, keys := signatureValues(rdr)
+	for field, v := range values {
 		br := v.Key("ByteRange")
 		if br.Len() != 4 {
 			return nil, fail(5, "byterange", "ByteRange PDF non supportato")
@@ -580,12 +587,24 @@ func pdfEnvelopes(data []byte) (out []pdfEnvelope, err error) {
 		if e != nil || !bytes.Equal(gapDecoded[:n], cms) {
 			return nil, fail(5, "byterange", "il gap ByteRange non corrisponde al Contents della firma")
 		}
-		var raw asn1.RawValue
-		rest, e := asn1.Unmarshal(cms, &raw)
-		if e != nil || len(bytes.Trim(rest, "\x00")) != 0 {
+		// The CMS may be BER with indefinite lengths. After it, the placeholder
+		// holds zeros; InfoCert GoSign leaves one 0xFF byte before them.
+		end, e := berEnd(cms, 0, 0)
+		if e != nil {
 			return nil, fail(5, "pdf_cms", "contenuto firma PDF non valido")
 		}
-		cms = raw.FullBytes
+		rest := cms[end:]
+		if len(rest) > 0 && rest[0] == 0xff {
+			rest = rest[1:]
+		}
+		if len(bytes.Trim(rest, "\x00")) != 0 {
+			return nil, fail(5, "pdf_cms", "contenuto firma PDF non valido")
+		}
+		cms = cms[:end]
+		// A signature covers a whole revision: the signed bytes end at %%EOF.
+		if !bytes.HasSuffix(bytes.TrimRight(data[:c+d], pdfWhitespace), []byte("%%EOF")) {
+			return nil, fail(5, "byterange", "la firma non copre una revisione completa del PDF")
+		}
 		identity := strconv.FormatInt(a, 10) + ":" + strconv.FormatInt(b, 10) + ":" + strconv.FormatInt(c, 10) + ":" + strconv.FormatInt(d, 10) + ":" + fingerprint(cms)
 		if visited[identity] {
 			continue
@@ -594,9 +613,52 @@ func pdfEnvelopes(data []byte) (out []pdfEnvelope, err error) {
 		content := make([]byte, 0, b+d)
 		content = append(content, data[:b]...)
 		content = append(content, data[c:c+d]...)
-		out = append(out, pdfEnvelope{cms, content, c + d, v.Key("Type").Name() == "DocTimeStamp"})
+		docTimestamp := v.Key("Type").Name() == "DocTimeStamp" || v.Key("SubFilter").Name() == "ETSI.RFC3161"
+		out = append(out, pdfEnvelope{cms, content, c + d, docTimestamp, keys[field], docMDPPermission(v)})
 	}
 	return out, nil
+}
+
+const pdfWhitespace = "\x00\t\n\f\r "
+
+// coversRest reports whether only PDF whitespace follows end: a final line
+// break added after the last %%EOF does not change the document.
+func coversRest(data []byte, end int64) bool {
+	return end <= int64(len(data)) && len(bytes.Trim(data[end:], pdfWhitespace)) == 0
+}
+
+// signatureValues returns the signature dictionaries of the document's
+// signature fields. A signature dictionary no field refers to is not part of
+// the document and must not count as a signature.
+func signatureValues(rdr *pdf.Reader) ([]pdf.Value, []string) {
+	var out []pdf.Value
+	var keys []string
+	seen := 0
+	var walk func(fields pdf.Value, inherited string, depth int)
+	walk = func(fields pdf.Value, inherited string, depth int) {
+		if depth > 32 {
+			return
+		}
+		for i := 0; i < fields.Len() && seen < 100_000; i++ {
+			seen++
+			f := fields.Index(i)
+			ft := f.Key("FT").Name()
+			if ft == "" {
+				ft = inherited
+			}
+			if ft == "Sig" && f.Key("V").Kind() == pdf.Dict {
+				out = append(out, f.Key("V"))
+				key := ""
+				if id, gen, ok := f.KeyRef("V"); ok {
+					key = signatureKey(id, gen)
+				}
+				keys = append(keys, key)
+			}
+			walk(f.Key("Kids"), ft, depth+1)
+		}
+	}
+	walk(rdr.Trailer().Key("Root").Key("AcroForm").Key("Fields"), "", 0)
+	return out, keys
 }
 func verifyPDF(ctx context.Context, data []byte, opts VerifyOptions) (Verification, error) {
 	r := Verification{Format: "pades", Policy: opts.Policy, Outcome: "valid", Checks: map[string]Check{}}
@@ -609,7 +671,10 @@ func verifyPDF(ctx context.Context, data []byte, opts VerifyOptions) (Verificati
 		return r, nil
 	}
 	latest := int64(0)
-	for _, env := range envs {
+	// For each envelope: its signature reports and whether it verified.
+	reports := make([][]int, len(envs))
+	valid := make([]bool, len(envs))
+	for n, env := range envs {
 		if env.RevisionEnd > latest {
 			latest = env.RevisionEnd
 		}
@@ -618,7 +683,9 @@ func verifyPDF(ctx context.Context, data []byte, opts VerifyOptions) (Verificati
 			if e != nil {
 				return r, e
 			}
-			r.Timestamps = append(r.Timestamps, timestampReport(ctx, t, opts))
+			tr := timestampReport(ctx, t, opts)
+			valid[n] = tr.Checks["signature"] == Passed && tr.Checks["imprint"] == Passed
+			r.Timestamps = append(r.Timestamps, tr)
 			continue
 		}
 		sd, e := parseCMS(env.CMS)
@@ -634,13 +701,19 @@ func verifyPDF(ctx context.Context, data []byte, opts VerifyOptions) (Verificati
 		if e != nil {
 			return r, e
 		}
+		valid[n] = true
 		for i := range ss {
 			ss[i].RevisionEnd = env.RevisionEnd
-			ss[i].CoversCurrent = env.RevisionEnd == int64(len(data))
+			ss[i].CoversCurrent = coversRest(data, env.RevisionEnd)
+			valid[n] = valid[n] && ss[i].Checks["signature"] == Passed
+			reports[n] = append(reports[n], len(r.Signatures)+i)
 		}
 		r.Signatures = append(r.Signatures, ss...)
 	}
-	if latest != int64(len(data)) {
+	if len(envs) > 1 {
+		r.Checks["revision_modifications"] = laterRevisions(data, envs, valid, reports, &r)
+	}
+	if !coversRest(data, latest) {
 		allowed, e := dssOnlyUpdate(data, latest)
 		if e == nil && allowed {
 			r.Checks["latest_revision_covered"] = NA
@@ -657,13 +730,52 @@ func verifyPDF(ctx context.Context, data []byte, opts VerifyOptions) (Verificati
 	} else {
 		r.Checks["latest_revision_covered"] = Passed
 	}
-	// Do not infer modification permissions or revision safety from valid CMS alone.
-	if len(envs) > 1 {
-		r.Checks["revision_modifications"] = Unknown
-		r.Warnings = append(r.Warnings, "firme verificate sulle rispettive revisioni; analisi semantica DocMDP/FieldMDP non completa")
-	}
 	finishVerification(&r)
 	return r, nil
+}
+
+// laterRevisions checks, for every signature followed by later ones, that the
+// later signed revisions changed nothing but what later valid signatures may
+// add; a certification with P=1 allows no later signature at all.
+func laterRevisions(data []byte, envs []pdfEnvelope, valid []bool, reports [][]int, r *Verification) Check {
+	result := Passed
+	for n, env := range envs {
+		later := map[string]bool{}
+		last := env.RevisionEnd
+		for m, other := range envs {
+			if other.RevisionEnd <= env.RevisionEnd {
+				continue
+			}
+			last = max(last, other.RevisionEnd)
+			if valid[m] && other.Key != "" && env.DocMDP != 1 {
+				later[other.Key] = true
+			}
+		}
+		if last == env.RevisionEnd {
+			continue
+		}
+		check := Passed
+		e := changesBetween(data, env.RevisionEnd, last, later)
+		if e == nil && env.DocMDP == 1 {
+			e = fail(5, "pdf_revision", "modifica dopo la firma: altre firme dopo una certificazione che non ammette modifiche")
+		}
+		if e != nil {
+			check = Failed
+			if ExitCode(e) != 5 || !strings.HasPrefix(e.Error(), "modifica dopo la firma") {
+				check = Unknown
+			}
+		}
+		for _, i := range reports[n] {
+			r.Signatures[i].Checks["later_revisions"] = check
+			if e != nil {
+				r.Signatures[i].Warnings = append(r.Signatures[i].Warnings, e.Error())
+			}
+		}
+		if check == Failed || check == Unknown && result == Passed {
+			result = check
+		}
+	}
+	return result
 }
 func isPDF(b []byte) bool { return bytes.HasPrefix(b, []byte("%PDF-")) }
 func readLimited(path string) ([]byte, error) {
@@ -695,6 +807,18 @@ func verifySucceeded(r Verification) bool {
 		copy.Checks[k] = v
 	}
 	delete(copy.Checks, "revision_modifications")
+	// The same undecided comparison, recorded on each earlier signature.
+	copy.Signatures = append([]SignatureReport(nil), r.Signatures...)
+	for i, s := range copy.Signatures {
+		if s.Checks["later_revisions"] == Unknown {
+			copy.Signatures[i].Checks = map[string]Check{}
+			for k, v := range s.Checks {
+				if k != "later_revisions" {
+					copy.Signatures[i].Checks[k] = v
+				}
+			}
+		}
+	}
 	finishVerification(&copy)
 	return copy.Outcome == "valid"
 }

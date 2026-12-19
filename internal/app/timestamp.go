@@ -17,6 +17,7 @@ import (
 
 	"github.com/digitorus/pdf"
 	pdfsign "github.com/digitorus/pdfsign/sign"
+	"github.com/digitorus/pkcs7"
 	"github.com/digitorus/timestamp"
 )
 
@@ -40,9 +41,49 @@ func parseTimestampToken(token []byte) (*timestamp.Timestamp, error) {
 	}
 	t, e := timestamp.Parse(view)
 	if e != nil {
-		return nil, e
+		if t, e = parsePSSTimestampToken(sd); e != nil {
+			return nil, e
+		}
 	}
 	t.RawToken = bytes.Clone(token)
+	return t, nil
+}
+
+// parsePSSTimestampToken verifies a token signed with RSASSA-PSS, which the
+// timestamp library cannot verify, then lets it read the TSTInfo from a copy
+// without certificates (it then skips its own signature check).
+func parsePSSTimestampToken(sd cmsSigned) (*timestamp.Timestamp, error) {
+	invalid := fail(5, "timestamp", "firma del token temporale non valida")
+	if len(sd.Signers) != 1 || !sd.Signers[0].Algorithm.Algorithm.Equal(oidRSAPSS) {
+		return nil, invalid
+	}
+	der, e := encodeCMS(sd)
+	if e != nil {
+		return nil, invalid
+	}
+	p, e := pkcs7.Parse(der)
+	if e != nil {
+		return nil, invalid
+	}
+	cert := signerCert(sd.Signers[0], p.Certificates)
+	if cert == nil {
+		return nil, invalid
+	}
+	if ok, _ := verifySignerCompat(sd.Signers[0], cert, p.Content); !ok {
+		return nil, invalid
+	}
+	bare := sd
+	bare.Certificates = asn1.RawValue{}
+	view, e := encodeCMS(bare)
+	if e != nil {
+		return nil, invalid
+	}
+	t, e := timestamp.Parse(view)
+	if e != nil {
+		return nil, invalid
+	}
+	t.Certificates = p.Certificates
+	t.AddTSACertificate = true
 	return t, nil
 }
 func parseTimestampReply(b []byte) (*timestamp.Timestamp, error) {

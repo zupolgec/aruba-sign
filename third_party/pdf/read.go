@@ -1200,6 +1200,10 @@ func (r *Reader) initEncrypt(password string) error {
 	h.Write([]byte(O))
 	h.Write([]byte{byte(P), byte(P >> 8), byte(P >> 16), byte(P >> 24)})
 	h.Write([]byte(ID))
+	// Algorithm 2 step f: metadata left in clear changes the key (R >= 4).
+	if R >= 4 && encrypt["EncryptMetadata"] == false {
+		h.Write([]byte{0xff, 0xff, 0xff, 0xff})
+	}
 	key := h.Sum(nil)
 
 	if R >= 3 {
@@ -1295,7 +1299,23 @@ func cryptKey(key []byte, useAES bool, ptr objptr) []byte {
 func decryptString(key []byte, useAES bool, ptr objptr, x string) string {
 	key = cryptKey(key, useAES, ptr)
 	if useAES {
-		panic("AES not implemented")
+		// 16-byte IV, then AES-128-CBC with PKCS#5 padding. A string that is
+		// not in that form is returned unchanged rather than failing the file.
+		data := []byte(x)
+		if len(data) < 32 || len(data)%16 != 0 {
+			return x
+		}
+		cb, err := aes.NewCipher(key)
+		if err != nil {
+			return x
+		}
+		out := make([]byte, len(data)-16)
+		cipher.NewCBCDecrypter(cb, data[:16]).CryptBlocks(out, data[16:])
+		pad := int(out[len(out)-1])
+		if pad < 1 || pad > 16 || !bytes.Equal(out[len(out)-pad:], bytes.Repeat([]byte{byte(pad)}, pad)) {
+			return x
+		}
+		x = string(out[:len(out)-pad])
 	} else {
 		c, _ := rc4.NewCipher(key)
 		data := []byte(x)
@@ -1447,10 +1467,10 @@ func (v Value) IndexIsRef(i int) bool {
 }
 
 // RawReader returns the stream bytes exactly as stored in the file, without
-// applying filters. Encrypted documents are not supported.
+// applying filters or decryption (ciphertext in encrypted documents).
 func (v Value) RawReader() io.Reader {
 	x, ok := v.data.(stream)
-	if !ok || v.r.key != nil {
+	if !ok {
 		panic("raw stream not available")
 	}
 	return io.NewSectionReader(v.r.f, x.offset, v.Key("Length").Int64())

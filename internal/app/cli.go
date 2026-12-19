@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -507,8 +508,19 @@ func (c *CLI) printReport(r Report) error {
 			printSignatures = func(ss []SignatureReport, indent string) {
 				for _, s := range ss {
 					fmt.Fprintf(c.Out, "%sfirma %s %s (marche=%d)\n", indent, s.ID, s.Subject, len(s.Timestamps))
+					c.printChecks(indent+"  ", s.Checks)
+					for _, t := range s.Timestamps {
+						c.printChecks(indent+"  marca: ", t.Checks)
+					}
+					for _, w := range s.Warnings {
+						fmt.Fprintln(c.Out, indent+"  attenzione: "+w)
+					}
 					printSignatures(s.CounterSignatures, indent+"  contro")
 				}
+			}
+			c.printChecks("  ", f.Verification.Checks)
+			for _, t := range f.Verification.Timestamps {
+				c.printChecks("  marca: ", t.Checks)
 			}
 			printSignatures(f.Verification.Signatures, "  ")
 			for _, w := range f.Verification.Warnings {
@@ -517,6 +529,28 @@ func (c *CLI) printReport(r Report) error {
 		}
 	}
 	return nil
+}
+
+// printChecks names the checks that failed or could not be decided, so a
+// text report never says invalid without saying why.
+func (c *CLI) printChecks(prefix string, checks map[string]Check) {
+	var failed, unknown []string
+	for k, v := range checks {
+		switch v {
+		case Failed:
+			failed = append(failed, k)
+		case Unknown:
+			unknown = append(unknown, k)
+		}
+	}
+	sort.Strings(failed)
+	sort.Strings(unknown)
+	if len(failed) > 0 {
+		fmt.Fprintln(c.Out, prefix+"non superati: "+strings.Join(failed, ", "))
+	}
+	if len(unknown) > 0 {
+		fmt.Fprintln(c.Out, prefix+"non determinati: "+strings.Join(unknown, ", "))
+	}
 }
 func (c *CLI) doctorCommand() *cobra.Command {
 	return &cobra.Command{Use: "doctor", Args: cobra.NoArgs, Short: "Controlla profilo e certificato senza generare OTP", RunE: func(cmd *cobra.Command, args []string) error {

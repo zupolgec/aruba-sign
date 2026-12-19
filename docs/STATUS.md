@@ -149,6 +149,48 @@ simulato, SOAP e TSA simulati; nessuna operazione reale implicita.
 - Pubblicazione senza sovrascrittura, collisioni, dry-run senza segreti/rete,
   protezioni SSRF, parser malformati. Fuzzing ASN.1/CMS limitato eseguito senza panic.
 
+## Verifica di PDF firmati da altri (19 dicembre 2026)
+
+80 PDF firmati reali (fatture, contratti, notifiche PA), confrontati con pyHanko,
+OpenSSL e il visualizzatore di tools.16bit.cloud; revisione indipendente di due
+modelli. Prima `verify --policy integrity` ne rifiutava 49, ora 6: i 4 modificati
+dopo la firma, ciascuno per il motivo giusto, e 2 con chiave RSA 1024. Correzioni,
+ognuna con test sintetico in `verify_interop_test.go`:
+
+- CMS in BER a lunghezza indefinita dentro `/Contents` (19 file);
+- un byte 0xFF dopo il CMS e prima degli zeri, scritto da InfoCert GoSign (10);
+- marche RFC 3161 firmate RSASSA-PSS, incorporate e DocTimeStamp (10): verificate
+  in proprio, la libreria non conosce PSS;
+- PDF cifrati AES-128 (V 4, R 4) con password vuota (5): `/EncryptMetadata false`,
+  decifratura AES delle stringhe, `/Contents` della firma mai decifrato;
+- firma di certificazione con `/Reference /Data` che punta al catalogo (DocuSign):
+  il catalogo raggiunto di nuovo ammetteva DSS solo dal trailer;
+- DSS che aggiorna `Info.ModDate`; spazi o a capo dopo l'ultimo `%%EOF`;
+- firme RSA con DigestInfo senza NULL (4, fra cui PagoPA): non conformi a RFC 8017,
+  accettate con avviso confrontando l'intero blocco (decisione dell'utente);
+- certificati con seriale negativo (Adobe autofirmati): `godebug
+  x509negativeserial=1` in go.mod, accettati con avviso;
+- firme cercate dai campi AcroForm, non da ogni dizionario `/Sig` del file;
+  ByteRange che deve finire su `%%EOF`; DocTimeStamp riconosciuto anche da
+  `/SubFilter /ETSI.RFC3161`;
+- report testuale: controlli non superati o non determinati e avvisi per firma.
+
+Trovato e non corretto: `timestamp --format pades` su un PDF già firmato da questa
+CLI fallisce dopo aver ottenuto la marca. pdfsign cerca il proprio segnaposto come
+prima sequenza di zeri del file e trova il riempimento della firma precedente; la
+verifica finale rifiuta il risultato, ma la marca è consumata. Allo stesso modo
+una TSA che firma RSASSA-PSS non funziona per `--format pades`: pdfsign rilegge la
+risposta con la propria libreria, che non conosce PSS. Le marche PSS si verificano,
+e la loro catena entra nel DSS, ma non si appongono come DocTimeStamp.
+
+Revisione del fix (stesso giorno): una catena di segnalibri superava il limite di
+profondità 64, sia fra firme sia nella revisione DSS finale (ora 10.000, il lavoro
+resta limitato dal budget di oggetti) e `cosign` scartava la firma già emessa; un
+confronto non concluso fra firme ora segue la stessa tolleranza documentata di
+`revision_modifications`. Accettati anche: seconda firma in un campo raggruppato,
+campo firmato reso di sola lettura (solo il bit 1 di `/Ff`), `/Info` creato dal DSS
+con la sola `ModDate`; la catena di una marca PSS entra nel DSS.
+
 ## Limiti espliciti
 
 
@@ -157,14 +199,18 @@ simulato, SOAP e TSA simulati; nessuna operazione reale implicita.
   risponde indeterminato. Non scarica automaticamente intermedi AIA, non usa EU
   Trusted Lists, non ricostruisce uno stato storico completo. Non è un certificatore
   della validità legale. `qualified`, LT/LTA e rinnovi sono non supportati.
-- Verifica PDF su ogni firma/revisione, ma analisi semantica generale DocMDP/FieldMDP
-  incompleta: più revisioni producono `revision_modifications=unknown` ed esito
-  indeterminato. Un'emissione può completarsi se i controlli crittografici sono
-  passati: il report di verifica conserva l'indeterminazione. PDF cifrati, certificati
-  o con lock/Reference sono rifiutati prima di modificarli.
+- Verifica PDF su ogni firma/revisione. Fra una firma e le successive sono ammesse
+  solo le aggiunte di firme successive valide (campo, widget, campo vuoto riempito),
+  DSS, XMP, `/Extensions` e `/Version`; una certificazione P=1 non ammette altre
+  firme. È più restrittivo di DocMDP P=2/P=3: compilazione di moduli o annotazioni
+  fra due firme risultano modifiche (`later_revisions: failed`). Se il confronto non
+  si può fare, `revision_modifications=unknown` e l'emissione può completarsi come
+  prima. PDF cifrati, certificati o con lock/Reference sono rifiutati prima di
+  modificarli.
 - Eccezione DSS stretta: confronto dell'intero grafo raggiungibile e Info fra
-  revisione firmata e finale, escludendo solo DSS e default DA/DR di campi firma
-  invisibili. Non equivale a una validazione generale delle modifiche PDF.
+  revisione firmata e finale, escludendo solo DSS, `Info.ModDate` (stringa) e
+  default DA/DR di campi firma invisibili. Non equivale a una validazione generale
+  delle modifiche PDF.
 - TSD: un documento incorporato e una prova RFC 5544; niente dataURI, metadati,
   Evidence Record o rinnovi concatenati. CMS: CAdES attached; formati avanzati e
   attributi non supportati falliscono, senza conversione implicita.

@@ -108,6 +108,9 @@ Other operations:
 - `aruba-sign extract --output OUT FILE.p7m`: recover the original content.
 
 Explain `indeterminate` honestly: missing evidence, not a valid signature.
+In a PDF, `later_revisions: failed` on a signature means the document was changed
+after it (the warning names what); `latest_revision_covered: failed` means changes
+after the last signature. Signature `warnings` report accepted non-conforming forms.
 
 ## Exit codes
 

@@ -32,3 +32,15 @@ PDF boundaries. These limits turn the reviewed stack-overflow case into a normal
 unsupported/malformed input error. This patch is not a general memory sandbox.
 Track these changes when updating upstream. Upstream version and module checksums
 remain recorded in go.sum; the build uses the local replacement shown in go.mod.
+
+Encryption (Standard handler, V 4 / R 4 AESV2), for verifying signed PDFs that
+open with an empty user password:
+- read.go: `/EncryptMetadata false` adds 0xFFFFFFFF to the key (Algorithm 2
+  step f); without it these documents failed as "invalid password".
+- read.go: AES-128-CBC string decryption (16-byte IV, PKCS#5 padding) instead
+  of a panic; a string not in that form is returned unchanged.
+- lex.go: a dictionary's /Contents string is read undecrypted and decrypted
+  only when the dictionary has no /ByteRange: signature /Contents is never
+  encrypted (PDF 32000-1 §7.6.1), and decrypting it broke the ByteRange check.
+- read.go: `RawReader` also serves encrypted streams, as stored (ciphertext):
+  equal bytes under the same object number are still equal content.

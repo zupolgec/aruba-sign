@@ -10,7 +10,6 @@ import (
 
 	"github.com/digitorus/pdf"
 	"github.com/digitorus/pkcs7"
-	"github.com/digitorus/timestamp"
 	"golang.org/x/crypto/ocsp"
 )
 
@@ -41,9 +40,11 @@ func addDSS(ctx context.Context, signed, cms []byte, fetch fetchFunc) ([]byte, [
 	var tsaLeaf *x509.Certificate
 	for _, a := range p.Signers[0].UnauthenticatedAttributes {
 		if a.Type.Equal(oidTimestamp) {
-			if ts, e := timestamp.Parse(a.Value.Bytes); e == nil && len(ts.Certificates) > 0 {
+			if ts, e := parseTimestampToken(a.Value.Bytes); e == nil && len(ts.Certificates) > 0 {
 				pool = append(pool, ts.Certificates...)
 				tsaLeaf = tsaCertificate(ts.Certificates)
+			} else {
+				notes = append(notes, "marca della firma non leggibile: certificati della TSA non aggiunti ai dati di validazione")
 			}
 		}
 	}
