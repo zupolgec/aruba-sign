@@ -54,6 +54,12 @@ function Install-ArubaSign {
 		Expand-Archive -Path $zip -DestinationPath $work
 		New-Item -ItemType Directory -Force -Path $dest | Out-Null
 		$target = Join-Path $dest 'aruba-sign.exe'
+		# The same lock as aruba-sign upgrade: one install or upgrade at a time.
+		$lockPath = Join-Path $dest '.aruba-sign-upgrade.lock'
+		try { $lock = [System.IO.File]::Open($lockPath, 'CreateNew', 'Write') } catch {
+			throw "un altro aggiornamento è in corso in $dest (se non è vero, eliminare $lockPath)"
+		}
+		$lock.Close()
 		# Names for this install only: a concurrent run never touches them.
 		$id = [System.Guid]::NewGuid().ToString('N')
 		$new = Join-Path $dest ".aruba-sign-new-$id.exe"
@@ -69,13 +75,18 @@ function Install-ArubaSign {
 				Move-Item $new $target
 			} catch {
 				if ($moved) {
-					try { Move-Item $old $target } catch { throw "installazione fallita e versione precedente non ripristinata: si trova in $old, rinominarla in $target" }
+					try { Move-Item $old $target } catch {
+						# The only copy of the previous version: the marker keeps cleanup away.
+						New-Item -ItemType File -Force -Path "$old.keep" | Out-Null
+						throw "installazione fallita e versione precedente non ripristinata: si trova in $old, rinominarla in $target"
+					}
 				}
 				throw
 			}
 			if ($moved) { Remove-Item $old -Force -ErrorAction SilentlyContinue }
 		} finally {
 			Remove-Item $new -Force -ErrorAction SilentlyContinue
+			Remove-Item $lockPath -Force -ErrorAction SilentlyContinue
 		}
 		$installed = "aruba-sign $v"
 

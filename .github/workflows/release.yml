@@ -86,7 +86,8 @@ jobs:
           ARUBA_SIGN_INSTALL_DIR: ${{ runner.temp }}/bin
         run: |
           want=${GITHUB_REF_NAME#v}
-          ARUBA_SIGN_VERSION=$want sh install.sh
+          export ARUBA_SIGN_VERSION=$want
+          sh install.sh
           "$ARUBA_SIGN_INSTALL_DIR/aruba-sign" version --json | grep -q "\"version\":\"$want\""
           sh install.sh
           "$ARUBA_SIGN_INSTALL_DIR/aruba-sign" version --json | grep -q "\"version\":\"$want\""

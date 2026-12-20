@@ -343,11 +343,15 @@ nulla. Il workflow testa e costruisce senza permessi di scrittura; attestazione 
 pubblicazione stanno in un job separato che non esegue codice del progetto. La
 sostituzione del binario è atomica; su Windows l'eseguibile in uso viene spostato con
 un nome univoco e ripristinato in caso di errore (se anche il ripristino fallisce,
-l'errore dice dove si trova la copia). Un solo `upgrade` alla volta per cartella.
+l'errore dice dove si trova la copia, che nessuna pulizia successiva cancella). Un solo
+`upgrade` o `install.ps1` alla volta per cartella, con lo stesso lock. Una versione
+esplicita inesistente esce con 2, un errore di rete con 4. Con `--json` un mancato
+aggiornamento delle skill dopo `upgrade` è nel risultato (`skill_update`), non su stderr.
 `upgrade` si rifiuta per le build dai sorgenti (canale diverso da `release`, impostato
 solo negli archivi di `scripts/dist.sh`) e per Homebrew. Skill e file di stato si
-scrivono con file temporaneo e rinomina, mai attraverso link simbolici; file non
-regolari o illeggibili vengono rifiutati. Avviso di versione nuova una volta
+scrivono con file temporaneo e rinomina, mai attraverso link simbolici (né il file né
+la cartella `aruba-sign`); file non regolari o illeggibili vengono rifiutati, e un
+registro `skills.json` illeggibile ferma `skill` invece di essere azzerato. Avviso di versione nuova una volta
 al giorno, solo sul terminale, mai con `--json`, `CI` o `ARUBA_SIGN_NO_UPDATE_CHECK`.
 La skill è inclusa nel binario; `aruba-sign skill` la installa e `upgrade` aggiorna le
 copie non modificate (hash in `~/.local/state/aruba-sign/skills.json`).

@@ -145,11 +145,18 @@ func assetExists(ctx context.Context, tag, name string) error {
 		return e
 	}
 	resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errReleaseMissing
+	}
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
+
+// errReleaseMissing is a release or asset that does not exist, as opposed to
+// a server that could not be reached or answered with an error.
+var errReleaseMissing = errors.New("release not found")
 
 func download(ctx context.Context, tag, name string, limit int64) ([]byte, error) {
 	req, e := http.NewRequestWithContext(ctx, "GET", releaseBase()+"/releases/download/"+tag+"/"+name, nil)
@@ -312,6 +319,9 @@ type upgradeResult struct {
 	UpdateAvailable bool   `json:"update_available"`
 	Installed       string `json:"installed,omitempty"`
 	Path            string `json:"path,omitempty"`
+	// SkillUpdate is "failed" when the binary was upgraded but the installed
+	// skills were not: run aruba-sign skill update.
+	SkillUpdate string `json:"skill_update,omitempty"`
 }
 
 func (c *CLI) upgradeCommand() *cobra.Command {
@@ -346,8 +356,10 @@ func (c *CLI) upgradeCommand() *cobra.Command {
 					return &Error{Code: 2, Kind: "usage", Message: "versione non valida: usare X.Y.Z"}
 				}
 				tag = "v" + strings.TrimPrefix(args[0], "v")
-				if e := assetExists(ctx, tag, assetName()); e != nil {
+				if e := assetExists(ctx, tag, assetName()); errors.Is(e, errReleaseMissing) {
 					return &Error{Code: 2, Kind: "release_missing", Message: "release " + tag + " non trovata per " + runtime.GOOS + "/" + runtime.GOARCH, Hint: "versioni disponibili: https://github.com/" + releaseRepo + "/releases"}
+				} else if e != nil {
+					return &Error{Code: 4, Kind: "release_check", Message: "release " + tag + " non controllata: " + e.Error(), Hint: "controllare la connessione o https://github.com/" + releaseRepo + "/releases"}
 				}
 			} else if tag, e = latestRelease(ctx); e != nil {
 				return &Error{Code: 4, Kind: "release_check", Message: "ultima versione non trovata: " + e.Error(), Hint: "controllare la connessione o https://github.com/" + releaseRepo + "/releases"}
@@ -375,11 +387,15 @@ func (c *CLI) upgradeCommand() *cobra.Command {
 			r.Installed, r.Path = r.Latest, exe
 			// The new binary carries its own skill: refresh the copies the CLI
 			// installed and nobody edited.
-			if e := exec.CommandContext(ctx, exe, "skill", "update", "--json").Run(); e != nil {
-				fmt.Fprintln(c.Err, paint(c.printErrColor, ansiYellow, "warning:")+" binario aggiornato, ma le skill installate no: aruba-sign skill update")
+			skillsFailed := exec.CommandContext(ctx, exe, "skill", "update", "--json").Run() != nil
+			if skillsFailed {
+				r.SkillUpdate = "failed"
 			}
 			if c.JSON {
 				return c.emit(r)
+			}
+			if skillsFailed {
+				fmt.Fprintln(c.Err, paint(c.printErrColor, ansiYellow, "warning:")+" binario aggiornato, ma le skill installate no: aruba-sign skill update")
 			}
 			return c.say("aruba-sign aggiornato a " + r.Latest + " (" + exe + ")")
 		}}
@@ -500,12 +516,19 @@ func swapBinary(newPath, exe string) error {
 	}
 	if e := os.Rename(newPath, exe); e != nil {
 		if os.Rename(old, exe) != nil {
+			// The only copy of the previous binary: mark it so no cleanup
+			// deletes it.
+			os.WriteFile(old+keepSuffix, nil, 0600)
 			return &backupError{backup: old}
 		}
 		return e
 	}
 	return nil
 }
+
+// keepSuffix marks a backup left by a failed rollback, which removeOldBinary
+// never deletes. install.ps1 writes the same marker.
+const keepSuffix = ".keep"
 
 // removeOldBinary deletes what earlier Windows upgrades left behind, once the
 // installed binary runs: never from a candidate being checked, and never
@@ -515,7 +538,7 @@ func removeOldBinary() {
 		return
 	}
 	exe, e := os.Executable()
-	if e != nil || strings.HasPrefix(filepath.Base(exe), ".aruba-sign-new-") {
+	if e != nil || strings.HasPrefix(filepath.Base(exe), ".aruba-sign-") {
 		return
 	}
 	dir := filepath.Dir(exe)
@@ -524,6 +547,9 @@ func removeOldBinary() {
 	}
 	old, _ := filepath.Glob(filepath.Join(dir, ".aruba-sign-old-*.exe"))
 	for _, f := range old {
+		if _, e := os.Stat(f + keepSuffix); e == nil {
+			continue
+		}
 		os.Remove(f)
 	}
 }

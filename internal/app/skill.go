@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -56,11 +58,16 @@ func loadSkillState() (string, skillState, error) {
 	}
 	path := filepath.Join(dir, "skills.json")
 	s := skillState{Installed: map[string]string{}}
-	if b, e := readSmallRegular(path, 1<<20); e == nil {
-		json.Unmarshal(b, &s)
-		if s.Installed == nil {
-			s.Installed = map[string]string{}
-		}
+	b, e := readSmallRegular(path, 1<<20)
+	if errors.Is(e, fs.ErrNotExist) {
+		return path, s, nil
+	}
+	// Anything else would lose the record of installed copies: stop instead.
+	if e != nil || json.Unmarshal(b, &s) != nil {
+		return "", skillState{}, &Error{Code: 2, Kind: "skill_state", Message: "registro delle skill installate non leggibile: " + path, Hint: "correggerlo o eliminarlo; aruba-sign skill lo ricrea"}
+	}
+	if s.Installed == nil {
+		s.Installed = map[string]string{}
 	}
 	return path, s, nil
 }
@@ -69,6 +76,11 @@ func loadSkillState() (string, skillState, error) {
 // non-regular file or one that cannot be read is refused, so nothing is
 // written outside the skills folder or over a file the CLI cannot check.
 func readSkill(path string) ([]byte, bool, error) {
+	// The aruba-sign folder must be a real folder too: a symlink there would
+	// send the write anywhere.
+	if st, e := os.Lstat(filepath.Dir(path)); e == nil && !st.IsDir() || e != nil && !os.IsNotExist(e) {
+		return nil, false, fail(2, "skill", "non è una cartella normale, la lascio com'è: "+filepath.Dir(path))
+	}
 	st, e := os.Lstat(path)
 	if os.IsNotExist(e) {
 		return nil, false, nil

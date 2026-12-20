@@ -223,6 +223,20 @@ func TestUpgrade(t *testing.T) {
 	if code, _, errout := run(exe, distributionEnv(r, path, state), "--json", "upgrade", "8.8.8", "--check"); code != 2 || !strings.Contains(errout, "release_missing") {
 		t.Errorf("missing explicit version: %d %s", code, errout)
 	}
+	// A network failure is not a missing release.
+	offline := []string{"PATH=" + path, "HOME=" + os.TempDir(), "ARUBA_SIGN_DOWNLOAD_BASE=http://127.0.0.1:1", state}
+	if code, _, errout := run(exe, offline, "--json", "upgrade", "8.8.8", "--check"); code != 4 || strings.Contains(errout, "release_missing") {
+		t.Errorf("unreachable server: %d %s", code, errout)
+	}
+	// With --json a failed skill update is reported in the result, not as text.
+	broken := t.TempDir()
+	os.MkdirAll(filepath.Join(broken, "aruba-sign"), 0700)
+	os.WriteFile(filepath.Join(broken, "aruba-sign", "skills.json"), []byte("{not json"), 0600)
+	_, exe = installed()
+	code, out, errout := run(exe, distributionEnv(r, path, "XDG_STATE_HOME="+broken), "upgrade", "--json")
+	if code != 0 || version(exe) != "9.9.9" || errout != "" || !strings.Contains(out, `"skill_update":"failed"`) {
+		t.Errorf("skill update failure with --json: %d %q %q", code, out, errout)
+	}
 }
 
 func TestSkillInstallAndUpdate(t *testing.T) {
@@ -291,6 +305,44 @@ func TestSkillInstallAndUpdate(t *testing.T) {
 		if b, _ := os.ReadFile(p); string(b) != "mine" {
 			t.Fatal("unreadable copy overwritten")
 		}
+	}
+	// A skill folder that is a symlink is not followed, on install or update.
+	elsewhere := t.TempDir()
+	viaLink := t.TempDir()
+	os.Symlink(elsewhere, filepath.Join(viaLink, "aruba-sign"))
+	if r = runCLI(t, nil, env, "--json", "skill", "--dir", viaLink, "--force"); r.code != 2 {
+		t.Fatalf("symlinked folder: %+v", r)
+	}
+	if _, e := os.Stat(filepath.Join(elsewhere, "SKILL.md")); e == nil {
+		t.Fatal("wrote through a symlinked folder")
+	}
+	moved := t.TempDir()
+	if r = runCLI(t, nil, env, "--json", "skill", "--dir", moved); r.code != 0 {
+		t.Fatalf("install: %+v", r)
+	}
+	os.WriteFile(filepath.Join(moved, "aruba-sign", "SKILL.md"), []byte("old"), 0644)
+	b, _ = os.ReadFile(statePath)
+	json.Unmarshal(b, &s)
+	movedPath, _ := filepath.Abs(filepath.Join(moved, "aruba-sign", "SKILL.md"))
+	s.Installed[movedPath] = sha256Hex([]byte("old"))
+	b, _ = json.Marshal(s)
+	os.WriteFile(statePath, b, 0600)
+	os.Rename(filepath.Join(moved, "aruba-sign"), filepath.Join(elsewhere, "real"))
+	os.WriteFile(filepath.Join(elsewhere, "real", "SKILL.md"), []byte("old"), 0644)
+	os.Symlink(filepath.Join(elsewhere, "real"), filepath.Join(moved, "aruba-sign"))
+	if r = runCLI(t, nil, env, "--json", "skill", "update"); r.code != 0 || !strings.Contains(r.stdout, `"status":"skipped_unsafe"`) {
+		t.Fatalf("update through a symlinked folder: %+v", r)
+	}
+	if b, _ := os.ReadFile(filepath.Join(elsewhere, "real", "SKILL.md")); string(b) != "old" {
+		t.Fatal("update wrote through a symlinked folder")
+	}
+	// A state file that cannot be read is an error, never replaced by an empty one.
+	os.WriteFile(statePath, []byte("{not json"), 0600)
+	if r = runCLI(t, nil, env, "--json", "skill", "update"); r.code == 0 {
+		t.Fatalf("corrupt state: %+v", r)
+	}
+	if b, _ := os.ReadFile(statePath); string(b) != "{not json" {
+		t.Fatal("corrupt state replaced")
 	}
 	// A state file that is a FIFO must not block.
 	fifo := filepath.Join(t.TempDir(), "fifo")
