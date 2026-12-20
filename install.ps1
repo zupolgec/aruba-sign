@@ -75,15 +75,18 @@ function Install-ArubaSign {
 				Move-Item $new $target
 			} catch {
 				if ($moved) {
-					try { Move-Item $old $target } catch {
-						# The only copy of the previous version: the marker keeps cleanup away.
-						New-Item -ItemType File -Force -Path "$old.keep" | Out-Null
-						throw "installazione fallita e versione precedente non ripristinata: si trova in $old, rinominarla in $target"
-					}
+					# The only copy of the previous version keeps its old- name,
+					# which no cleanup ever deletes.
+					try { Move-Item $old $target } catch { throw "installazione fallita e versione precedente non ripristinata: si trova in $old, rinominarla in $target" }
 				}
 				throw
 			}
-			if ($moved) { Remove-Item $old -Force -ErrorAction SilentlyContinue }
+			if ($moved) {
+				# Replaced for good: delete it, or leave it to aruba-sign as trash- if it is in use.
+				try { Remove-Item $old -Force -ErrorAction Stop } catch {
+					Rename-Item $old (Split-Path -Leaf ($old -replace '\.aruba-sign-old-', '.aruba-sign-trash-')) -ErrorAction SilentlyContinue
+				}
+			}
 		} finally {
 			Remove-Item $new -Force -ErrorAction SilentlyContinue
 			Remove-Item $lockPath -Force -ErrorAction SilentlyContinue

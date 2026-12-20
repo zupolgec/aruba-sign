@@ -176,6 +176,7 @@ func updateSkills() ([]skillResult, error) {
 			continue
 		}
 		if e := writeFileAtomic(path, SkillFile, 0644); e != nil {
+			saveSkillState(statePath, state)
 			return results, fail(2, "skill", "skill non aggiornata: "+path)
 		}
 		state.Installed[path] = sha256Hex(SkillFile)
@@ -255,10 +256,19 @@ func (c *CLI) skillCommand() *cobra.Command {
 			if e != nil {
 				return e
 			}
+			// Every destination is checked before the first write: one unsafe
+			// target leaves the others untouched.
+			for _, d := range dirs {
+				if _, _, e := readSkill(filepath.Join(d, "aruba-sign", "SKILL.md")); e != nil {
+					return e
+				}
+			}
 			var results []skillResult
 			for i, d := range dirs {
 				r, e := installSkill(d, &state, force)
 				if e != nil {
+					// Keep the record of the copies already written.
+					saveSkillState(statePath, state)
 					return e
 				}
 				r.Target = names[i]

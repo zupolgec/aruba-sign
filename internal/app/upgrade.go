@@ -516,23 +516,22 @@ func swapBinary(newPath, exe string) error {
 	}
 	if e := os.Rename(newPath, exe); e != nil {
 		if os.Rename(old, exe) != nil {
-			// The only copy of the previous binary: mark it so no cleanup
-			// deletes it.
-			os.WriteFile(old+keepSuffix, nil, 0600)
+			// The only copy of the previous binary: it keeps its old- name,
+			// which no cleanup ever deletes.
 			return &backupError{backup: old}
 		}
 		return e
 	}
+	// Only now is the previous binary garbage. It is still running, so it is
+	// renamed for removeOldBinary rather than deleted; if even that fails it
+	// stays as old-, kept.
+	os.Rename(old, strings.Replace(old, ".aruba-sign-old-", ".aruba-sign-trash-", 1))
 	return nil
 }
 
-// keepSuffix marks a backup left by a failed rollback, which removeOldBinary
-// never deletes. install.ps1 writes the same marker.
-const keepSuffix = ".keep"
-
-// removeOldBinary deletes what earlier Windows upgrades left behind, once the
-// installed binary runs: never from a candidate being checked, and never
-// while an upgrade holds the lock.
+// removeOldBinary deletes the binaries replaced by earlier successful Windows
+// upgrades (trash-), never a backup kept after a failed rollback (old-), and
+// never from a candidate being checked.
 func removeOldBinary() {
 	if runtime.GOOS != "windows" {
 		return
@@ -541,15 +540,8 @@ func removeOldBinary() {
 	if e != nil || strings.HasPrefix(filepath.Base(exe), ".aruba-sign-") {
 		return
 	}
-	dir := filepath.Dir(exe)
-	if _, e := os.Stat(filepath.Join(dir, ".aruba-sign-upgrade.lock")); e == nil {
-		return
-	}
-	old, _ := filepath.Glob(filepath.Join(dir, ".aruba-sign-old-*.exe"))
-	for _, f := range old {
-		if _, e := os.Stat(f + keepSuffix); e == nil {
-			continue
-		}
+	trash, _ := filepath.Glob(filepath.Join(filepath.Dir(exe), ".aruba-sign-trash-*.exe"))
+	for _, f := range trash {
 		os.Remove(f)
 	}
 }

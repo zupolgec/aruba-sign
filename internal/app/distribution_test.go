@@ -336,6 +336,16 @@ func TestSkillInstallAndUpdate(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(elsewhere, "real", "SKILL.md")); string(b) != "old" {
 		t.Fatal("update wrote through a symlinked folder")
 	}
+	// With several targets, one unsafe destination stops the command before any write.
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".claude", "skills"), 0755)
+	os.Symlink(elsewhere, filepath.Join(home, ".claude", "skills", "aruba-sign"))
+	if r = runCLI(t, nil, append([]string{"HOME=" + home}, env...), "--json", "skill", "--all"); r.code != 2 {
+		t.Fatalf("--all with an unsafe target: %+v", r)
+	}
+	if _, e := os.Stat(filepath.Join(home, ".agents", "skills", "aruba-sign", "SKILL.md")); e == nil {
+		t.Fatal("wrote other targets before refusing")
+	}
 	// A state file that cannot be read is an error, never replaced by an empty one.
 	os.WriteFile(statePath, []byte("{not json"), 0600)
 	if r = runCLI(t, nil, env, "--json", "skill", "update"); r.code == 0 {
