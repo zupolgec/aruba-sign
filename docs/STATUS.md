@@ -367,8 +367,14 @@ binario intatto e nessun file temporaneo.
 
 Ancora aperti: eseguibili non firmati Developer ID né Authenticode (con curl macOS
 non mette in quarantena; dal browser sì, e Windows SmartScreen può avvisare);
-nessun pacchetto Homebrew, WinGet o Scoop, per scelta; niente pagine man; la prima
-attestazione reale si vedrà alla prima release dal workflow.
+nessun pacchetto Homebrew, WinGet o Scoop, per scelta; niente pagine man.
+
+Release 0.3.0 (20 dicembre 2026): prima pubblicata dal workflow, tutti i job verdi
+(installazione su Linux, macOS e Windows, amd64 e arm64); attestazione verificata in
+locale con `gh attestation verify --bundle`, installazione da `install.sh` pubblico.
+Il rifiuto delle cartelle skill collegate con un link simbolico vale anche per
+`~/.claude/skills/aruba-sign` quando punta a `~/.agents/skills/aruba-sign`: in quel
+caso installare con `--target agents`, che Claude Code legge attraverso il link.
 
 Limiti tecnici che restano dichiarati: verifica AdES/PDF indipendente più ampia,
 matrice reale Windows/Linux e vault, account TSA operativi, audit mirato di parser e
