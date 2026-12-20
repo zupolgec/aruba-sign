@@ -407,10 +407,12 @@ PKI di test; i file firmati col certificato personale restano locali, esclusi da
 
 Le prime tre fasi sono implementate e provate come registrato in STATUS:
 contratto SOAP/sessioni, CLI e credenziali, TSA/controfirma/verifica locale.
-La distribuzione di sviluppo include build macOS arm64/x64, Linux amd64 e Windows
-amd64, checksum e [inventario delle dipendenze con licenze](DEPENDENCIES.json).
-I binari non sono ancora firmati/notarizzati. SBOM standard e validazione su tutte
-le piattaforme restano criteri della release pubblica, insieme ai limiti di STATUS.
+Le release pubbliche (dalla 0.3.0) sono costruite e attestate da GitHub Actions per
+macOS, Linux e Windows, amd64 e arm64, con `checksums.txt`, licenze incluse e
+[inventario delle dipendenze](DEPENDENCIES.json); installer e `upgrade` verificano
+checksum e attestazione (vedi STATUS, "Per la distribuzione"). Gli eseguibili non
+sono firmati Developer ID né Authenticode; SBOM standard e validazione reale su
+tutte le piattaforme restano miglioramenti aperti, insieme ai limiti di STATUS.
 
 Migliorie previste: `doctor` su orologio/TOTP, vault, endpoint e scadenza certificato;
 report JSON con schema stabile per agenti; manifest con hash per resume; anteprima

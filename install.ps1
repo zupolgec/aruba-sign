@@ -32,7 +32,7 @@ function Install-ArubaSign {
 		$response.Close()
 		$tag = ($location -split '/releases/tag/')[-1]
 	}
-	if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "ultima versione non trovata (controllare la connessione o $base/releases)" }
+	if ($tag -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw "ultima versione non trovata (controllare la connessione o $base/releases)" }
 
 	$name = "aruba-sign_windows_$arch"
 	$work = Join-Path ([System.IO.Path]::GetTempPath()) ("aruba-sign-" + [System.Guid]::NewGuid())
@@ -54,17 +54,30 @@ function Install-ArubaSign {
 		Expand-Archive -Path $zip -DestinationPath $work
 		New-Item -ItemType Directory -Force -Path $dest | Out-Null
 		$target = Join-Path $dest 'aruba-sign.exe'
-		$new = Join-Path $dest '.aruba-sign-new.exe'
-		Copy-Item (Join-Path $work "$name\aruba-sign.exe") $new -Force
-		$installed = & $new version
-		if ($LASTEXITCODE -ne 0) { Remove-Item $new -Force; throw 'il binario scaricato non parte' }
-		# A running exe cannot be replaced: move it aside, put it back on failure.
-		$old = Join-Path $dest '.aruba-sign-old.exe'
-		if (Test-Path $target) {
-			Remove-Item $old -Force -ErrorAction SilentlyContinue
-			Move-Item $target $old
+		# Names for this install only: a concurrent run never touches them.
+		$id = [System.Guid]::NewGuid().ToString('N')
+		$new = Join-Path $dest ".aruba-sign-new-$id.exe"
+		$old = Join-Path $dest ".aruba-sign-old-$id.exe"
+		try {
+			Copy-Item (Join-Path $work "$name\aruba-sign.exe") $new -Force
+			$v = (& $new version --json | ConvertFrom-Json).version
+			if ($LASTEXITCODE -ne 0 -or $v -ne $tag.TrimStart('v')) { throw "il binario scaricato risponde $v invece di $($tag.TrimStart('v')): niente installato" }
+			# A running exe cannot be replaced: move it aside, put it back on failure.
+			$moved = $false
+			if (Test-Path $target) { Move-Item $target $old; $moved = $true }
+			try {
+				Move-Item $new $target
+			} catch {
+				if ($moved) {
+					try { Move-Item $old $target } catch { throw "installazione fallita e versione precedente non ripristinata: si trova in $old, rinominarla in $target" }
+				}
+				throw
+			}
+			if ($moved) { Remove-Item $old -Force -ErrorAction SilentlyContinue }
+		} finally {
+			Remove-Item $new -Force -ErrorAction SilentlyContinue
 		}
-		try { Move-Item $new $target } catch { if (Test-Path $old) { Move-Item $old $target }; throw }
+		$installed = "aruba-sign $v"
 
 		$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 		if (($userPath -split ';') -notcontains $dest) {

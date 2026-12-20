@@ -56,7 +56,7 @@ func loadSkillState() (string, skillState, error) {
 	}
 	path := filepath.Join(dir, "skills.json")
 	s := skillState{Installed: map[string]string{}}
-	if b, e := os.ReadFile(path); e == nil {
+	if b, e := readSmallRegular(path, 1<<20); e == nil {
 		json.Unmarshal(b, &s)
 		if s.Installed == nil {
 			s.Installed = map[string]string{}
@@ -65,16 +65,30 @@ func loadSkillState() (string, skillState, error) {
 	return path, s, nil
 }
 
+// readSkill reads an installed SKILL.md. Missing is fine; a symlink, a
+// non-regular file or one that cannot be read is refused, so nothing is
+// written outside the skills folder or over a file the CLI cannot check.
+func readSkill(path string) ([]byte, bool, error) {
+	st, e := os.Lstat(path)
+	if os.IsNotExist(e) {
+		return nil, false, nil
+	}
+	if e != nil || !st.Mode().IsRegular() {
+		return nil, false, fail(2, "skill", "non è un file normale, lo lascio com'è: "+path)
+	}
+	b, e := readSmallRegular(path, 1<<20)
+	if e != nil {
+		return nil, false, fail(2, "skill", "non leggibile, lo lascio com'è: "+path)
+	}
+	return b, true, nil
+}
+
 func saveSkillState(path string, s skillState) error {
 	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 		return e
 	}
 	b, _ := json.MarshalIndent(s, "", "  ")
-	tmp := path + ".tmp"
-	if e := os.WriteFile(tmp, b, 0600); e != nil {
-		return e
-	}
-	return os.Rename(tmp, path)
+	return writeFileAtomic(path, b, 0600)
 }
 
 func sha256Hex(b []byte) string {
@@ -99,20 +113,23 @@ func installSkill(dir string, state *skillState, force bool) (skillResult, error
 		return skillResult{}, e
 	}
 	r := skillResult{Path: path}
-	current, e := os.ReadFile(path)
+	current, exists, e := readSkill(path)
+	if e != nil {
+		return r, e
+	}
 	switch {
-	case e == nil && sha256Hex(current) == sha256Hex(SkillFile):
+	case exists && sha256Hex(current) == sha256Hex(SkillFile):
 		r.Status = "unchanged"
 		state.Installed[path] = sha256Hex(SkillFile)
 		return r, nil
-	case e == nil && !force && state.Installed[path] != sha256Hex(current):
+	case exists && !force && state.Installed[path] != sha256Hex(current):
 		r.Status = "skipped_modified"
 		return r, nil
 	}
 	if e := os.MkdirAll(filepath.Dir(path), 0755); e != nil {
 		return r, fail(2, "skill", "cartella della skill non scrivibile: "+filepath.Dir(path))
 	}
-	if e := os.WriteFile(path, SkillFile, 0644); e != nil {
+	if e := writeFileAtomic(path, SkillFile, 0644); e != nil {
 		return r, fail(2, "skill", "skill non scritta: "+path)
 	}
 	state.Installed[path] = sha256Hex(SkillFile)
@@ -128,8 +145,12 @@ func updateSkills() ([]skillResult, error) {
 	}
 	results := []skillResult{}
 	for _, path := range slices.Sorted(maps.Keys(state.Installed)) {
-		current, e := os.ReadFile(path)
+		current, exists, e := readSkill(path)
 		if e != nil {
+			results = append(results, skillResult{Path: path, Status: "skipped_unsafe"})
+			continue
+		}
+		if !exists {
 			delete(state.Installed, path)
 			results = append(results, skillResult{Path: path, Status: "missing"})
 			continue
@@ -142,7 +163,7 @@ func updateSkills() ([]skillResult, error) {
 			results = append(results, skillResult{Path: path, Status: "skipped_modified"})
 			continue
 		}
-		if e := os.WriteFile(path, SkillFile, 0644); e != nil {
+		if e := writeFileAtomic(path, SkillFile, 0644); e != nil {
 			return results, fail(2, "skill", "skill non aggiornata: "+path)
 		}
 		state.Installed[path] = sha256Hex(SkillFile)
@@ -156,6 +177,7 @@ var skillStatusText = map[string]string{
 	"unchanged":        "già aggiornata",
 	"skipped_modified": "modificata a mano, lasciata com'è (--force per sovrascriverla)",
 	"missing":          "non più presente, dimenticata",
+	"skipped_unsafe":   "non è un file normale o non è leggibile, lasciata com'è",
 }
 
 func (c *CLI) printSkillResults(results []skillResult) error {

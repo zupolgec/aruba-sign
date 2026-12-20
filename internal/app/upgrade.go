@@ -132,6 +132,25 @@ func assetName() string {
 	return name + ".tar.gz"
 }
 
+func assetExists(ctx context.Context, tag, name string) error {
+	req, e := http.NewRequestWithContext(ctx, "HEAD", releaseBase()+"/releases/download/"+tag+"/"+name, nil)
+	if e != nil {
+		return e
+	}
+	if e := checkReleaseURL(req.URL); e != nil {
+		return e
+	}
+	resp, e := releaseClient(20 * time.Second).Do(req)
+	if e != nil {
+		return e
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func download(ctx context.Context, tag, name string, limit int64) ([]byte, error) {
 	req, e := http.NewRequestWithContext(ctx, "GET", releaseBase()+"/releases/download/"+tag+"/"+name, nil)
 	if e != nil {
@@ -235,7 +254,46 @@ func extractBinary(archive []byte, limit int64) ([]byte, error) {
 }
 
 // sourceBuild tells a release binary from one built from a checkout.
-func sourceBuild() bool { return parseSemver(Version) == nil }
+func sourceBuild() bool { return Channel != "release" || parseSemver(Version) == nil }
+
+// writeFileAtomic writes through an exclusive temp file in the same folder and
+// renames it over path, so a symlink or a planted name is never followed.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, e := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(tmp.Name())
+	_, e = tmp.Write(data)
+	if e == nil {
+		e = tmp.Chmod(perm)
+	}
+	if ce := tmp.Close(); e == nil {
+		e = ce
+	}
+	if e != nil {
+		return e
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// readSmallRegular reads a state file only if it is a regular file of at most
+// limit bytes: a FIFO or a device would block the command.
+func readSmallRegular(path string, limit int64) ([]byte, error) {
+	st, e := os.Lstat(path)
+	if e != nil {
+		return nil, e
+	}
+	if !st.Mode().IsRegular() || st.Size() > limit {
+		return nil, errors.New("not a small regular file")
+	}
+	f, e := os.Open(path)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
+}
 
 // packageManaged names the package manager that owns the binary, if any.
 func packageManaged(exe string) string {
@@ -288,6 +346,9 @@ func (c *CLI) upgradeCommand() *cobra.Command {
 					return &Error{Code: 2, Kind: "usage", Message: "versione non valida: usare X.Y.Z"}
 				}
 				tag = "v" + strings.TrimPrefix(args[0], "v")
+				if e := assetExists(ctx, tag, assetName()); e != nil {
+					return &Error{Code: 2, Kind: "release_missing", Message: "release " + tag + " non trovata per " + runtime.GOOS + "/" + runtime.GOARCH, Hint: "versioni disponibili: https://github.com/" + releaseRepo + "/releases"}
+				}
 			} else if tag, e = latestRelease(ctx); e != nil {
 				return &Error{Code: 4, Kind: "release_check", Message: "ultima versione non trovata: " + e.Error(), Hint: "controllare la connessione o https://github.com/" + releaseRepo + "/releases"}
 			}
@@ -314,7 +375,9 @@ func (c *CLI) upgradeCommand() *cobra.Command {
 			r.Installed, r.Path = r.Latest, exe
 			// The new binary carries its own skill: refresh the copies the CLI
 			// installed and nobody edited.
-			exec.CommandContext(ctx, exe, "skill", "update", "--json").Run()
+			if e := exec.CommandContext(ctx, exe, "skill", "update", "--json").Run(); e != nil {
+				fmt.Fprintln(c.Err, paint(c.printErrColor, ansiYellow, "warning:")+" binario aggiornato, ma le skill installate no: aruba-sign skill update")
+			}
 			if c.JSON {
 				return c.emit(r)
 			}
@@ -363,6 +426,17 @@ func installRelease(ctx context.Context, tag, exe string) error {
 		return &Error{Code: 1, Kind: "archive", Message: "archivio della release non valido: " + e.Error()}
 	}
 	dir := filepath.Dir(exe)
+	// One upgrade at a time in this folder.
+	lockPath := filepath.Join(dir, ".aruba-sign-upgrade.lock")
+	lock, e := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		if os.IsExist(e) {
+			return &Error{Code: 1, Kind: "upgrade_running", Message: "un altro aggiornamento è in corso in " + dir, Hint: "se non è vero, eliminare " + lockPath}
+		}
+		return &Error{Code: 1, Kind: "permission", Message: "cartella del binario non scrivibile: " + dir, Hint: "reinstallare con lo script di installazione, o aggiornare con il gestore di pacchetti usato"}
+	}
+	lock.Close()
+	defer os.Remove(lockPath)
 	pattern := ".aruba-sign-new-*"
 	if runtime.GOOS == "windows" {
 		pattern += ".exe"
@@ -392,10 +466,20 @@ func installRelease(ctx context.Context, tag, exe string) error {
 		return fail(1, "smoke_test", "il nuovo binario non risponde con la versione attesa: nessun aggiornamento installato")
 	}
 	if e := swapBinary(tmpPath, exe); e != nil {
+		var lost *backupError
+		if errors.As(e, &lost) {
+			return &Error{Code: 1, Kind: "rollback", Message: "binario non sostituito e non ripristinato", Hint: "la versione precedente è in " + lost.backup + ": rinominarla in " + exe}
+		}
 		return &Error{Code: 1, Kind: "permission", Message: "binario non sostituito: " + e.Error(), Hint: "reinstallare con lo script di installazione"}
 	}
 	return nil
 }
+
+// backupError reports a Windows swap whose rollback failed too: the previous
+// binary is kept at backup.
+type backupError struct{ backup string }
+
+func (e *backupError) Error() string { return "rollback failed, previous binary at " + e.backup }
 
 // swapBinary renames the new binary over the running one. Windows cannot
 // replace a running exe: it is moved aside first and put back on failure.
@@ -403,25 +487,44 @@ func swapBinary(newPath, exe string) error {
 	if runtime.GOOS != "windows" {
 		return os.Rename(newPath, exe)
 	}
-	old := filepath.Join(filepath.Dir(exe), ".aruba-sign-old.exe")
+	// A name for this upgrade only: a concurrent run never touches it.
+	f, e := os.CreateTemp(filepath.Dir(exe), ".aruba-sign-old-*.exe")
+	if e != nil {
+		return e
+	}
+	old := f.Name()
+	f.Close()
 	os.Remove(old)
 	if e := os.Rename(exe, old); e != nil {
 		return e
 	}
 	if e := os.Rename(newPath, exe); e != nil {
-		os.Rename(old, exe)
+		if os.Rename(old, exe) != nil {
+			return &backupError{backup: old}
+		}
 		return e
 	}
 	return nil
 }
 
-// removeOldBinary deletes what a Windows upgrade left behind.
+// removeOldBinary deletes what earlier Windows upgrades left behind, once the
+// installed binary runs: never from a candidate being checked, and never
+// while an upgrade holds the lock.
 func removeOldBinary() {
 	if runtime.GOOS != "windows" {
 		return
 	}
-	if exe, e := os.Executable(); e == nil {
-		os.Remove(filepath.Join(filepath.Dir(exe), ".aruba-sign-old.exe"))
+	exe, e := os.Executable()
+	if e != nil || strings.HasPrefix(filepath.Base(exe), ".aruba-sign-new-") {
+		return
+	}
+	dir := filepath.Dir(exe)
+	if _, e := os.Stat(filepath.Join(dir, ".aruba-sign-upgrade.lock")); e == nil {
+		return
+	}
+	old, _ := filepath.Glob(filepath.Join(dir, ".aruba-sign-old-*.exe"))
+	for _, f := range old {
+		os.Remove(f)
 	}
 }
 
@@ -446,22 +549,25 @@ func (c *CLI) updateNotice(cmd *cobra.Command, now time.Time) {
 	if c.JSON || !isTerminal(c.Err) || os.Getenv("CI") != "" || os.Getenv("ARUBA_SIGN_NO_UPDATE_CHECK") != "" || sourceBuild() {
 		return
 	}
+	// --offline promises no network: no check either.
+	if f := cmd.Flags().Lookup("offline"); f != nil && f.Value.String() == "true" {
+		return
+	}
 	dir, e := stateDir()
 	if e != nil {
 		return
 	}
 	path := filepath.Join(dir, "update-check.json")
 	var s updateCheck
-	if b, e := os.ReadFile(path); e == nil {
+	if b, e := readSmallRegular(path, 4096); e == nil {
 		json.Unmarshal(b, &s)
 	}
 	save := func() {
-		os.MkdirAll(dir, 0700)
-		b, _ := json.Marshal(s)
-		tmp := path + "." + strconv.Itoa(os.Getpid())
-		if os.WriteFile(tmp, b, 0600) == nil {
-			os.Rename(tmp, path)
+		if os.MkdirAll(dir, 0700) != nil {
+			return
 		}
+		b, _ := json.Marshal(s)
+		writeFileAtomic(path, b, 0600)
 	}
 	if newerVersion(s.Latest, Version) && now.Sub(s.NotifiedAt) > 24*time.Hour {
 		fmt.Fprintln(c.Err, paint(c.printErrColor, ansiDim, "hint:")+" disponibile aruba-sign "+s.Latest+" (installata "+Version+"): aruba-sign upgrade")

@@ -25,7 +25,7 @@ main() {
 
 	need tar
 	if command -v curl >/dev/null 2>&1; then
-		fetch() { curl --proto "$proto" --tlsv1.2 -fsSL "$@"; }
+		fetch() { curl --proto "$proto" --tlsv1.2 --max-filesize 209715200 -fsSL "$@"; }
 		location() { curl --proto "$proto" --tlsv1.2 -fsSI "$1" | tr -d '\r' | sed -n 's/^[Ll]ocation: *//p' | tail -1; }
 	elif command -v wget >/dev/null 2>&1; then
 		fetch() { if [ "$1" = -o ]; then wget -q -O "$2" "$3"; else wget -q -O - "$1"; fi; }
@@ -60,10 +60,8 @@ main() {
 		tag=$(location "$base/releases/latest")
 		tag=${tag##*/releases/tag/}
 	fi
-	case $tag in
-		v[0-9]*.[0-9]*.[0-9]*) ;;
-		*) die "ultima versione non trovata (controllare la connessione o $base/releases)" ;;
-	esac
+	printf '%s\n' "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' ||
+		die "versione non valida o non trovata: $tag (controllare la connessione o $base/releases)"
 
 	name=aruba-sign_${os}_${arch}
 	tmp=
@@ -85,7 +83,9 @@ main() {
 	tmp=$(mktemp "$dest/.aruba-sign-new.XXXXXX")
 	cat "$work/$name/aruba-sign" >"$tmp"
 	chmod 755 "$tmp"
-	installed=$("$tmp" version) || die "il binario scaricato non parte"
+	got=$("$tmp" version --json | sed -n 's/.*"version":"\([^"]*\)".*/\1/p') || die "il binario scaricato non parte"
+	[ "$got" = "${tag#v}" ] || die "il binario scaricato risponde $got invece di ${tag#v}: niente installato"
+	installed="aruba-sign $got"
 	mv -f "$tmp" "$dest/aruba-sign"
 	tmp=
 

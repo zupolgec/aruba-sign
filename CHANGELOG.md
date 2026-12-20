@@ -16,7 +16,8 @@ Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
   Claude Code, Codex, Gemini o in una cartella a scelta; `skill update` aggiorna le
   copie non modificate a mano.
 - Release costruite e attestate da GitHub Actions, con archivi per macOS, Linux e
-  Windows (amd64 e arm64) che includono licenza e completamenti della shell.
+  Windows (amd64 e arm64) che includono licenze (anche delle dipendenze) e
+  completamenti della shell.
 - Licenza MIT.
 
 ## [0.2.0] - 2026-12-19

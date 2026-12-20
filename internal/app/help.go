@@ -15,6 +15,10 @@ import (
 var (
 	Version = "dev"
 	Commit  = ""
+	// Channel is "release" only in the archives built by scripts/dist.sh: a
+	// `go build` on a release tag also reports X.Y.Z, but it is still a build
+	// from source.
+	Channel = ""
 )
 
 func init() {

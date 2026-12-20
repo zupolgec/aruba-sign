@@ -7,8 +7,9 @@ documentati, nessuna richiesta interattiva con `--no-input`, segreti solo nel va
 (1Password o portachiavi del sistema).
 
 Progetto indipendente, non affiliato ad Aruba S.p.A. né da essa supportato. Serve un
-servizio di firma remota Aruba attivo; la firma prodotta ha il valore legale del
-certificato del titolare.
+servizio di firma remota Aruba attivo: la firma la emette Aruba con il certificato del
+titolare. Cosa è verificato e quali sono i limiti della verifica locale è in
+[docs/STATUS.md](docs/STATUS.md).
 
 ## Installazione
 

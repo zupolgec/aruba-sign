@@ -337,10 +337,17 @@ Repository pubblico, licenza MIT. Le release le costruisce
 completamenti, `checksums.txt`, attestazione di provenienza (`attestations.intoto.jsonl`).
 `install.sh`, `install.ps1` e `aruba-sign upgrade` controllano SHA-256 e attestazione
 con `gh attestation verify --bundle` (nessun login: il bundle arriva con la release),
-legata a repository, workflow di rilascio e tag; senza `gh` o con un controllo
-fallito non installano nulla. La sostituzione del binario è atomica; su Windows
-l'eseguibile in uso viene spostato e ripristinato in caso di errore. `upgrade` si
-rifiuta per le build dai sorgenti e per Homebrew. Avviso di versione nuova una volta
+legata a repository, workflow di rilascio e tag, e controllano che il binario nuovo
+risponda con la versione del tag; senza `gh` o con un controllo fallito non installano
+nulla. Il workflow testa e costruisce senza permessi di scrittura; attestazione e
+pubblicazione stanno in un job separato che non esegue codice del progetto. La
+sostituzione del binario è atomica; su Windows l'eseguibile in uso viene spostato con
+un nome univoco e ripristinato in caso di errore (se anche il ripristino fallisce,
+l'errore dice dove si trova la copia). Un solo `upgrade` alla volta per cartella.
+`upgrade` si rifiuta per le build dai sorgenti (canale diverso da `release`, impostato
+solo negli archivi di `scripts/dist.sh`) e per Homebrew. Skill e file di stato si
+scrivono con file temporaneo e rinomina, mai attraverso link simbolici; file non
+regolari o illeggibili vengono rifiutati. Avviso di versione nuova una volta
 al giorno, solo sul terminale, mai con `--json`, `CI` o `ARUBA_SIGN_NO_UPDATE_CHECK`.
 La skill è inclusa nel binario; `aruba-sign skill` la installa e `upgrade` aggiorna le
 copie non modificate (hash in `~/.local/state/aruba-sign/skills.json`).
@@ -350,7 +357,9 @@ dell'ultima versione e di una precisa, versione mancante, checksum errato,
 attestazione fallita, `gh` assente (nessun binario lasciato); `upgrade` riuscito,
 `--check`, rifiuti con l'installazione intatta; skill installata, aggiornata e copie
 modificate a mano conservate. Il job `install` del workflow di rilascio installa
-la release appena pubblicata su Linux (amd64, arm64), macOS e Windows.
+la release appena pubblicata (versione del tag) su Linux, macOS e Windows, amd64 e
+arm64, la reinstalla sopra sé stessa e controlla che una versione mancante lasci il
+binario intatto e nessun file temporaneo.
 
 Ancora aperti: eseguibili non firmati Developer ID né Authenticode (con curl macOS
 non mette in quarantena; dal browser sì, e Windows SmartScreen può avvisare);

@@ -41,7 +41,7 @@ func (r *fakeRelease) setAsset(name string, b []byte) {
 
 func buildVersion(t *testing.T, version, out string) {
 	t.Helper()
-	cmd := exec.Command("go", "build", "-o", out, "-ldflags", "-X aruba-sign/internal/app.Version="+version, "../../cmd/aruba-sign")
+	cmd := exec.Command("go", "build", "-o", out, "-ldflags", "-X aruba-sign/internal/app.Version="+version+" -X aruba-sign/internal/app.Channel=release", "../../cmd/aruba-sign")
 	if b, e := cmd.CombinedOutput(); e != nil {
 		t.Fatal(string(b))
 	}
@@ -142,7 +142,7 @@ func TestInstallScript(t *testing.T) {
 		}
 	}
 	good := r.asset("checksums.txt")
-	r.setAsset("checksums.txt", []byte(strings.Repeat("0", 64) + "  aruba-sign_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz\n"))
+	r.setAsset("checksums.txt", []byte(strings.Repeat("0", 64)+"  aruba-sign_"+runtime.GOOS+"_"+runtime.GOARCH+".tar.gz\n"))
 	dest, out, e = install()
 	if _, statErr := os.Stat(filepath.Join(dest, "aruba-sign")); e == nil || statErr == nil || !strings.Contains(out, "SHA-256") {
 		t.Errorf("checksum mismatch accepted: %v %s", e, out)
@@ -199,16 +199,29 @@ func TestUpgrade(t *testing.T) {
 		}
 	}
 	good := r.asset("checksums.txt")
-	r.setAsset("checksums.txt", []byte(strings.Repeat("0", 64) + "  aruba-sign_" + runtime.GOOS + "_" + runtime.GOARCH + ".tar.gz\n"))
+	r.setAsset("checksums.txt", []byte(strings.Repeat("0", 64)+"  aruba-sign_"+runtime.GOOS+"_"+runtime.GOARCH+".tar.gz\n"))
 	_, exe = installed()
 	if code, _, errout := run(exe, distributionEnv(r, path, state), "upgrade"); code == 0 || version(exe) != "1.0.0" || !strings.Contains(errout, "SHA-256") {
 		t.Errorf("checksum mismatch: %d %s", code, errout)
 	}
 	r.setAsset("checksums.txt", good)
 
-	// A build from a checkout upgrades with git, not by replacing itself.
+	// A build from a checkout upgrades with git, not by replacing itself,
+	// even on a release tag, where go build reports X.Y.Z too.
 	if code, _, errout := run(cliBinary(t), distributionEnv(r, path, state), "--json", "upgrade"); code != 2 || !strings.Contains(errout, "source_build") {
 		t.Errorf("source build: %d %s", code, errout)
+	}
+	tagged := filepath.Join(t.TempDir(), "aruba-sign")
+	if b, e := exec.Command("go", "build", "-o", tagged, "-ldflags", "-X aruba-sign/internal/app.Version=1.0.0", "../../cmd/aruba-sign").CombinedOutput(); e != nil {
+		t.Fatal(string(b))
+	}
+	if code, _, errout := run(tagged, distributionEnv(r, path, state), "--json", "upgrade"); code != 2 || !strings.Contains(errout, "source_build") {
+		t.Errorf("source build on a tag: %d %s", code, errout)
+	}
+	// An explicit version is looked up, not assumed.
+	_, exe = installed()
+	if code, _, errout := run(exe, distributionEnv(r, path, state), "--json", "upgrade", "8.8.8", "--check"); code != 2 || !strings.Contains(errout, "release_missing") {
+		t.Errorf("missing explicit version: %d %s", code, errout)
 	}
 }
 
@@ -253,6 +266,38 @@ func TestSkillInstallAndUpdate(t *testing.T) {
 	}
 	if r = runCLI(t, nil, env, "--json", "skill", "--dir", dir, "--force"); r.code != 0 || !strings.Contains(r.stdout, `"status":"written"`) {
 		t.Fatalf("force: %+v", r)
+	}
+
+	// A SKILL.md that is a symlink, or that cannot be read, is never written.
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	linked := t.TempDir()
+	os.MkdirAll(filepath.Join(linked, "aruba-sign"), 0755)
+	os.Symlink(outside, filepath.Join(linked, "aruba-sign", "SKILL.md"))
+	if r = runCLI(t, nil, env, "--json", "skill", "--dir", linked, "--force"); r.code != 2 {
+		t.Fatalf("symlink: %+v", r)
+	}
+	if _, e := os.Stat(outside); e == nil {
+		t.Fatal("wrote through a symlink")
+	}
+	if os.Geteuid() != 0 {
+		unreadable := t.TempDir()
+		p := filepath.Join(unreadable, "aruba-sign", "SKILL.md")
+		os.MkdirAll(filepath.Dir(p), 0755)
+		os.WriteFile(p, []byte("mine"), 0200)
+		if r = runCLI(t, nil, env, "--json", "skill", "--dir", unreadable); r.code != 2 {
+			t.Fatalf("unreadable: %+v", r)
+		}
+		os.Chmod(p, 0600)
+		if b, _ := os.ReadFile(p); string(b) != "mine" {
+			t.Fatal("unreadable copy overwritten")
+		}
+	}
+	// A state file that is a FIFO must not block.
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if exec.Command("mkfifo", fifo).Run() == nil {
+		if _, e := readSmallRegular(fifo, 10); e == nil {
+			t.Fatal("FIFO read as state")
+		}
 	}
 }
 
