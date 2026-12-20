@@ -15,13 +15,21 @@ main() {
 	base=${ARUBA_SIGN_DOWNLOAD_BASE:-https://github.com/$repo}
 	dest=${ARUBA_SIGN_INSTALL_DIR:-$HOME/.local/bin}
 
-	# Plain http only for a test release server on this machine.
+	# Plain http only for a test release server on this machine: the whole
+	# host must be loopback, so http://127.0.0.1:80@other.host is refused.
 	proto='=https'
 	case $base in
-		http://127.0.0.1:* | http://localhost:*) proto='=https,http' ;;
-		https://*) ;;
-		*) die "ARUBA_SIGN_DOWNLOAD_BASE deve essere https" ;;
+		*"
+"*) die "ARUBA_SIGN_DOWNLOAD_BASE deve essere https" ;;
 	esac
+	if printf '%s\n' "$base" | grep -Eq '^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/[^@]*)?$'; then
+		proto='=https,http'
+	else
+		case $base in
+			https://*) ;;
+			*) die "ARUBA_SIGN_DOWNLOAD_BASE deve essere https" ;;
+		esac
+	fi
 
 	need tar
 	if command -v curl >/dev/null 2>&1; then
@@ -67,9 +75,15 @@ main() {
 	tmp=
 	work=$(mktemp -d)
 	trap 'rm -rf "$work"; [ -z "$tmp" ] || rm -f "$tmp"' EXIT
-	fetch -o "$work/$name.tar.gz" "$base/releases/download/$tag/$name.tar.gz" || die "release $tag non trovata per $os/$arch"
-	fetch -o "$work/checksums.txt" "$base/releases/download/$tag/checksums.txt" || die "checksums.txt della release $tag non trovato"
-	fetch -o "$work/attestations.intoto.jsonl" "$base/releases/download/$tag/attestations.intoto.jsonl" || die "attestazione della release $tag non trovata"
+	# Same limits as aruba-sign upgrade; checked after the download because
+	# wget, and curl before 8.4 on a stream of unknown length, do not stop it.
+	get() {
+		fetch -o "$work/$1" "$base/releases/download/$tag/$1" || return 1
+		[ $(($(wc -c <"$work/$1"))) -le "$2" ] || die "$1 troppo grande: niente installato"
+	}
+	get "$name.tar.gz" 209715200 || die "release $tag non trovata per $os/$arch"
+	get checksums.txt 1048576 || die "checksums.txt della release $tag non trovato"
+	get attestations.intoto.jsonl 10485760 || die "attestazione della release $tag non trovata"
 
 	want=$(awk -v n="$name.tar.gz" '$2 == n || $2 == "*" n { print $1 }' "$work/checksums.txt")
 	[ -n "$want" ] && [ "$want" = "$(sha256 "$work/$name.tar.gz")" ] || die "SHA-256 dell'archivio non corrispondente: niente installato"

@@ -148,6 +148,42 @@ func TestInstallScript(t *testing.T) {
 		t.Errorf("checksum mismatch accepted: %v %s", e, out)
 	}
 	r.setAsset("checksums.txt", good)
+
+	// Plain http only to this machine: a loopback prefix with another host after
+	// the @ is that other host.
+	dest, out, e = install("ARUBA_SIGN_DOWNLOAD_BASE=http://127.0.0.1:80@example.invalid")
+	if _, statErr := os.Stat(filepath.Join(dest, "aruba-sign")); e == nil || statErr == nil || !strings.Contains(out, "deve essere https") {
+		t.Errorf("loopback prefix with another host accepted: %v %s", e, out)
+	}
+	// A file over its size limit is refused before it is checked or extracted.
+	r.setAsset("checksums.txt", bytes.Repeat([]byte("x"), 2<<20))
+	dest, out, e = install()
+	if _, statErr := os.Stat(filepath.Join(dest, "aruba-sign")); e == nil || statErr == nil || !strings.Contains(out, "troppo grande") {
+		t.Errorf("oversized download accepted: %v %s", e, out)
+	}
+	r.setAsset("checksums.txt", good)
+}
+
+// install.ps1 runs only on Windows, but its URL check comes first and runs
+// anywhere pwsh does.
+func TestInstallPs1DownloadBase(t *testing.T) {
+	if _, e := exec.LookPath("pwsh"); e != nil {
+		t.Skip("pwsh not installed")
+	}
+	for base, refused := range map[string]bool{
+		"http://127.0.0.1:80@example.invalid": true,
+		"http://localhost:1@example.invalid":  true,
+		"http://example.invalid":              true,
+		"http://127.0.0.1:1":                  false,
+		"http://[::1]:1":                      false,
+	} {
+		cmd := exec.Command("pwsh", "-NoProfile", "-NonInteractive", "-File", "../../install.ps1")
+		cmd.Env = append(os.Environ(), "ARUBA_SIGN_DOWNLOAD_BASE="+base, "PATH=/usr/bin:/bin")
+		out, _ := cmd.CombinedOutput()
+		if got := strings.Contains(string(out), "deve essere https"); got != refused {
+			t.Errorf("%s: refused=%v, want %v: %s", base, got, refused, out)
+		}
+	}
 }
 
 func TestUpgrade(t *testing.T) {

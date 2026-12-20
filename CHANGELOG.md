@@ -3,6 +3,13 @@
 Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
 [SemVer](https://semver.org/lang/it/). Il tag git `vX.Y.Z` è la fonte della versione.
 
+## [Unreleased]
+
+### Corretto
+- `install.sh` e `install.ps1` accettano http in chiaro solo se l'host è davvero
+  locale (prima bastava che l'indirizzo cominciasse così), e rifiutano archivio,
+  checksum e attestazione oltre gli stessi limiti di dimensione di `upgrade`.
+
 ## [0.3.0] - 2026-12-20
 
 ### Aggiunto

@@ -13,7 +13,12 @@ function Install-ArubaSign {
 	$ProgressPreference = 'SilentlyContinue'
 	$repo = 'zupolgec/aruba-sign'
 	$base = if ($env:ARUBA_SIGN_DOWNLOAD_BASE) { $env:ARUBA_SIGN_DOWNLOAD_BASE.TrimEnd('/') } else { "https://github.com/$repo" }
-	if (-not ($base.StartsWith('https://') -or $base -match '^http://(127\.0\.0\.1|localhost):')) { throw 'ARUBA_SIGN_DOWNLOAD_BASE deve essere https' }
+	# Plain http only for a test release server on this machine: the parsed
+	# host must be loopback, so http://127.0.0.1:80@other.host is refused.
+	$u = $null
+	if (-not [Uri]::TryCreate($base, 'Absolute', [ref]$u) -or $u.UserInfo -or -not ($u.Scheme -eq 'https' -or ($u.Scheme -eq 'http' -and @('127.0.0.1', 'localhost', '[::1]') -contains $u.Host))) {
+		throw 'ARUBA_SIGN_DOWNLOAD_BASE deve essere https'
+	}
 	$dest = if ($env:ARUBA_SIGN_INSTALL_DIR) { $env:ARUBA_SIGN_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'aruba-sign\bin' }
 
 	if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
@@ -41,9 +46,12 @@ function Install-ArubaSign {
 		$zip = Join-Path $work "$name.zip"
 		$sums = Join-Path $work 'checksums.txt'
 		$bundle = Join-Path $work 'attestations.intoto.jsonl'
-		Invoke-WebRequest -UseBasicParsing "$base/releases/download/$tag/$name.zip" -OutFile $zip
-		Invoke-WebRequest -UseBasicParsing "$base/releases/download/$tag/checksums.txt" -OutFile $sums
-		Invoke-WebRequest -UseBasicParsing "$base/releases/download/$tag/attestations.intoto.jsonl" -OutFile $bundle
+		# Same limits as aruba-sign upgrade, checked before anything reads the files.
+		foreach ($f in @(@($zip, 200MB), @($sums, 1MB), @($bundle, 10MB))) {
+			$leaf = Split-Path -Leaf $f[0]
+			Invoke-WebRequest -UseBasicParsing "$base/releases/download/$tag/$leaf" -OutFile $f[0]
+			if ((Get-Item $f[0]).Length -gt $f[1]) { throw "$leaf troppo grande: niente installato" }
+		}
 
 		$want = (Get-Content $sums | Where-Object { ($_ -split '\s+')[1] -eq "$name.zip" } | ForEach-Object { ($_ -split '\s+')[0] }) | Select-Object -First 1
 		$got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
