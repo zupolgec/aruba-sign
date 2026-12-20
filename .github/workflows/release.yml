@@ -1,0 +1,77 @@
+# Builds, attests and publishes a release when scripts/release.sh pushes a tag.
+# Installers and `aruba-sign upgrade` accept only archives attested by this
+# workflow at that tag.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: make test check
+      - name: Build archives
+        run: scripts/dist.sh "${GITHUB_REF_NAME#v}" "$(git rev-parse --short HEAD)"
+      - name: Check the version in the archive
+        run: |
+          tar -xzf dist/aruba-sign_linux_amd64.tar.gz -C "$RUNNER_TEMP"
+          got=$("$RUNNER_TEMP/aruba-sign_linux_amd64/aruba-sign" version --json | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+          test "$got" = "${GITHUB_REF_NAME#v}"
+      - id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/aruba-sign_*
+            dist/checksums.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" dist/attestations.intoto.jsonl
+          scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" dist/aruba-sign_* dist/checksums.txt dist/attestations.intoto.jsonl \
+            --title "aruba-sign ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"
+
+  # Install the release just published, as a user would, on every system.
+  install:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: install.sh
+        if: runner.os != 'Windows'
+        env:
+          ARUBA_SIGN_INSTALL_DIR: ${{ runner.temp }}/bin
+        run: |
+          sh install.sh
+          "$ARUBA_SIGN_INSTALL_DIR/aruba-sign" version --json | grep -q "\"version\":\"${GITHUB_REF_NAME#v}\""
+          ARUBA_SIGN_VERSION=0.0.1 sh install.sh && exit 1 || echo "missing version refused"
+      - name: install.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ARUBA_SIGN_INSTALL_DIR: ${{ runner.temp }}\bin
+        run: |
+          ./install.ps1
+          $v = & "$env:ARUBA_SIGN_INSTALL_DIR\aruba-sign.exe" version --json | ConvertFrom-Json
+          if ($v.version -ne $env:GITHUB_REF_NAME.TrimStart('v')) { throw "installed $($v.version)" }

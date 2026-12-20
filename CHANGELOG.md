@@ -3,6 +3,22 @@
 Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
 [SemVer](https://semver.org/lang/it/). Il tag git `vX.Y.Z` è la fonte della versione.
 
+## [0.3.0] - 2026-12-20
+
+### Aggiunto
+- Installazione con `install.sh` (macOS, Linux) e `install.ps1` (Windows): controllano
+  SHA-256 e attestazione di provenienza dell'archivio prima di installare.
+- `aruba-sign upgrade` (anche `--check`, `--json`, una versione precisa): stessi
+  controlli, sostituzione atomica del binario, aggiornamento della skill installata.
+- Avviso su stderr, una volta al giorno e solo sul terminale, quando c'è una versione
+  nuova (`ARUBA_SIGN_NO_UPDATE_CHECK=1` lo disattiva).
+- La skill per gli agenti è inclusa nel binario: `aruba-sign skill` la installa per
+  Claude Code, Codex, Gemini o in una cartella a scelta; `skill update` aggiorna le
+  copie non modificate a mano.
+- Release costruite e attestate da GitHub Actions, con archivi per macOS, Linux e
+  Windows (amd64 e arm64) che includono licenza e completamenti della shell.
+- Licenza MIT.
+
 ## [0.2.0] - 2026-12-19
 
 ### Aggiunto

@@ -12,10 +12,16 @@ A signature is a legal act with the user's qualified identity. It cannot be undo
 
 ## Setup check
 
-Run `aruba-sign --version`. If it is missing, tell the user to install it and stop:
+Run `aruba-sign --version`. If it is missing, tell the user to install it and stop
+(the installer checks SHA-256 and provenance; it needs GitHub CLI `gh`, no login):
 
-    git clone https://github.com/zupolgec/aruba-sign && cd aruba-sign
-    make build install          # Go 1.27; installs to ~/.local/bin (PREFIX=... to change)
+    curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/zupolgec/aruba-sign/main/install.sh | sh
+    # Windows: irm https://raw.githubusercontent.com/zupolgec/aruba-sign/main/install.ps1 | iex
+
+If a documented command or flag is missing, compare `aruba-sign --version` with
+`aruba-sign upgrade --check --json`; suggest `aruba-sign upgrade` only when the
+installed version is older (a build from source updates with `git pull && make
+install`). `aruba-sign help <command>` is authoritative; this file is a summary.
 
 Then `aruba-sign profile list --json`. If no profile exists, the user must create one
 themselves, for example with 1Password references (no secrets on the command line):

@@ -1,0 +1,81 @@
+# Installs aruba-sign on Windows from a GitHub release, after checking its
+# SHA-256 and its provenance attestation (built by this repository's release
+# workflow).
+#
+#   irm https://raw.githubusercontent.com/zupolgec/aruba-sign/main/install.ps1 | iex
+#
+# Settings: $env:ARUBA_SIGN_VERSION (X.Y.Z, default the latest),
+# $env:ARUBA_SIGN_INSTALL_DIR (default %LOCALAPPDATA%\aruba-sign\bin).
+# Verifying the attestation needs GitHub CLI (gh), without login.
+
+function Install-ArubaSign {
+	$ErrorActionPreference = 'Stop'
+	$ProgressPreference = 'SilentlyContinue'
+	$repo = 'zupolgec/aruba-sign'
+	$base = if ($env:ARUBA_SIGN_DOWNLOAD_BASE) { $env:ARUBA_SIGN_DOWNLOAD_BASE.TrimEnd('/') } else { "https://github.com/$repo" }
+	if (-not ($base.StartsWith('https://') -or $base -match '^http://(127\.0\.0\.1|localhost):')) { throw 'ARUBA_SIGN_DOWNLOAD_BASE deve essere https' }
+	$dest = if ($env:ARUBA_SIGN_INSTALL_DIR) { $env:ARUBA_SIGN_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'aruba-sign\bin' }
+
+	if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+		throw 'serve GitHub CLI (gh) per verificare la provenienza della release: https://cli.github.com (non serve fare login)'
+	}
+	$arch = switch ($env:PROCESSOR_ARCHITECTURE) { 'AMD64' { 'amd64' } 'ARM64' { 'arm64' } default { throw "architettura non supportata: $env:PROCESSOR_ARCHITECTURE" } }
+
+	if ($env:ARUBA_SIGN_VERSION) {
+		$tag = 'v' + $env:ARUBA_SIGN_VERSION.TrimStart('v')
+	} else {
+		$request = [System.Net.HttpWebRequest]::Create("$base/releases/latest")
+		$request.Method = 'HEAD'
+		$request.AllowAutoRedirect = $false
+		$response = $request.GetResponse()
+		$location = $response.Headers['Location']
+		$response.Close()
+		$tag = ($location -split '/releases/tag/')[-1]
+	}
+	if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "ultima versione non trovata (controllare la connessione o $base/releases)" }
+
+	$name = "aruba-sign_windows_$arch"
+	$work = Join-Path ([System.IO.Path]::GetTempPath()) ("aruba-sign-" + [System.Guid]::NewGuid())
+	New-Item -ItemType Directory -Path $work | Out-Null
+	try {
+		$zip = Join-Path $work "$name.zip"
+		$sums = Join-Path $work 'checksums.txt'
+		$bundle = Join-Path $work 'attestations.intoto.jsonl'
+		Invoke-WebRequest -UseBasicParsing "$base/releases/download/$tag/$name.zip" -OutFile $zip
+		Invoke-WebRequest -UseBasicParsing "$base/releases/download/$tag/checksums.txt" -OutFile $sums
+		Invoke-WebRequest -UseBasicParsing "$base/releases/download/$tag/attestations.intoto.jsonl" -OutFile $bundle
+
+		$want = (Get-Content $sums | Where-Object { ($_ -split '\s+')[1] -eq "$name.zip" } | ForEach-Object { ($_ -split '\s+')[0] }) | Select-Object -First 1
+		$got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+		if (-not $want -or $want.ToLower() -ne $got) { throw "SHA-256 dell'archivio non corrispondente: niente installato" }
+		& gh attestation verify $zip --bundle $bundle --repo $repo --signer-workflow "$repo/.github/workflows/release.yml" --source-ref "refs/tags/$tag" --deny-self-hosted-runners *> $null
+		if ($LASTEXITCODE -ne 0) { throw 'provenienza della release non verificata: niente installato' }
+
+		Expand-Archive -Path $zip -DestinationPath $work
+		New-Item -ItemType Directory -Force -Path $dest | Out-Null
+		$target = Join-Path $dest 'aruba-sign.exe'
+		$new = Join-Path $dest '.aruba-sign-new.exe'
+		Copy-Item (Join-Path $work "$name\aruba-sign.exe") $new -Force
+		$installed = & $new version
+		if ($LASTEXITCODE -ne 0) { Remove-Item $new -Force; throw 'il binario scaricato non parte' }
+		# A running exe cannot be replaced: move it aside, put it back on failure.
+		$old = Join-Path $dest '.aruba-sign-old.exe'
+		if (Test-Path $target) {
+			Remove-Item $old -Force -ErrorAction SilentlyContinue
+			Move-Item $target $old
+		}
+		try { Move-Item $new $target } catch { if (Test-Path $old) { Move-Item $old $target }; throw }
+
+		$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+		if (($userPath -split ';') -notcontains $dest) {
+			[Environment]::SetEnvironmentVariable('Path', "$dest;$userPath", 'User')
+			Write-Host "$dest aggiunta al PATH dell'utente: aprire un nuovo terminale"
+		}
+		Write-Host "$installed installato in $target"
+		Write-Host 'Per iniziare: aruba-sign profile add NOME --store 1password|keychain|none; per gli agenti: aruba-sign skill'
+	} finally {
+		Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+	}
+}
+
+Install-ArubaSign

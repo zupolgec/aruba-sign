@@ -329,14 +329,37 @@ di cobra in inglese; le tabelle sul terminale sono verificate solo a mano.
 - Binari di sviluppo non firmati/notarizzati. Il lock di profilo resta dopo un crash
   anomalo: verificare che non ci siano operazioni attive prima di rimuoverlo.
 
-## Per la distribuzione
+## Per la distribuzione (20 dicembre 2026)
 
-Prima di una release pubblica: verifica indipendente AdES/PDF più ampia, matrice
-reale Windows/Linux e vault, conferma degli account TSA operativi, audit mirato
-parser/verificatore, firma/notarizzazione degli eseguibili. Il Go module e le licenze
-delle dipendenze sono fissati; build e manifest delle dipendenze non includono
-profili o campioni personali. Questo elenco non impedisce l'uso locale esplicito
-entro i limiti riportati.
+Repository pubblico, licenza MIT. Le release le costruisce
+`.github/workflows/release.yml` sul tag spinto da `make release`: test, archivi
+`aruba-sign_<os>_<arch>` (macOS, Linux, Windows; amd64 e arm64) con licenza e
+completamenti, `checksums.txt`, attestazione di provenienza (`attestations.intoto.jsonl`).
+`install.sh`, `install.ps1` e `aruba-sign upgrade` controllano SHA-256 e attestazione
+con `gh attestation verify --bundle` (nessun login: il bundle arriva con la release),
+legata a repository, workflow di rilascio e tag; senza `gh` o con un controllo
+fallito non installano nulla. La sostituzione del binario è atomica; su Windows
+l'eseguibile in uso viene spostato e ripristinato in caso di errore. `upgrade` si
+rifiuta per le build dai sorgenti e per Homebrew. Avviso di versione nuova una volta
+al giorno, solo sul terminale, mai con `--json`, `CI` o `ARUBA_SIGN_NO_UPDATE_CHECK`.
+La skill è inclusa nel binario; `aruba-sign skill` la installa e `upgrade` aggiorna le
+copie non modificate (hash in `~/.local/state/aruba-sign/skills.json`).
+
+Verificati in automatico, con un server di release e un `gh` simulati: installazione
+dell'ultima versione e di una precisa, versione mancante, checksum errato,
+attestazione fallita, `gh` assente (nessun binario lasciato); `upgrade` riuscito,
+`--check`, rifiuti con l'installazione intatta; skill installata, aggiornata e copie
+modificate a mano conservate. Il job `install` del workflow di rilascio installa
+la release appena pubblicata su Linux (amd64, arm64), macOS e Windows.
+
+Ancora aperti: eseguibili non firmati Developer ID né Authenticode (con curl macOS
+non mette in quarantena; dal browser sì, e Windows SmartScreen può avvisare);
+nessun pacchetto Homebrew, WinGet o Scoop, per scelta; niente pagine man; la prima
+attestazione reale si vedrà alla prima release dal workflow.
+
+Limiti tecnici che restano dichiarati: verifica AdES/PDF indipendente più ampia,
+matrice reale Windows/Linux e vault, account TSA operativi, audit mirato di parser e
+verificatore.
 
 ## Regressioni della review
 

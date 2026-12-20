@@ -40,12 +40,12 @@ func capturePAdES(t *testing.T, c *CLI, f *fakeAruba, args ...string) (string, b
 	return strings.Join(appearanceText(t, ap), "\n"), !ap.Key("Resources").Key("XObject").Key("Im1").IsNull(), nil
 }
 func setupAppearances(t *testing.T, c *CLI, dir string) string {
-	logo := filepath.Join(dir, "way.png")
+	logo := filepath.Join(dir, "logo.png")
 	os.WriteFile(logo, pngIDATImage(t), 0600)
 	for _, args := range [][]string{
-		{"appearance", "add", "way", "--image", logo},
+		{"appearance", "add", "logo", "--image", logo},
 		{"appearance", "add", "semplice"},
-		{"profile", "set-appearances", "test", "--allow", "way,semplice", "--default", "way"},
+		{"profile", "set-appearances", "test", "--allow", "logo,semplice", "--default", "logo"},
 	} {
 		if e := Run(t.Context(), append([]string{"--config", c.ConfigPath}, args...), &bytes.Buffer{}, &bytes.Buffer{}); e != nil {
 			t.Fatal(args, safeError(e))
@@ -78,18 +78,18 @@ func TestVisibleSignatureUsesProfileAppearances(t *testing.T) {
 func TestAppearanceRestrictedPerProfile(t *testing.T) {
 	c, f, dir := integrationCLI(t)
 	setupAppearances(t, c, dir)
-	logo16 := filepath.Join(dir, "16bit.png")
+	logo16 := filepath.Join(dir, "marchio.png")
 	os.WriteFile(logo16, pngIDATImage(t), 0600)
-	if e := Run(t.Context(), []string{"--config", c.ConfigPath, "appearance", "add", "16bit", "--image", logo16}, &bytes.Buffer{}, &bytes.Buffer{}); e != nil {
+	if e := Run(t.Context(), []string{"--config", c.ConfigPath, "appearance", "add", "marchio", "--image", logo16}, &bytes.Buffer{}, &bytes.Buffer{}); e != nil {
 		t.Fatal(safeError(e))
 	}
 	p := filepath.Join(dir, "a.pdf")
 	os.WriteFile(p, testPDF(), 0600)
 	for _, args := range [][]string{
-		{"--dry-run", "--format", "pades", "--rect", "225,448,405,503", "--appearance", "16bit", p},
+		{"--dry-run", "--format", "pades", "--rect", "225,448,405,503", "--appearance", "marchio", p},
 		{"--dry-run", "--format", "pades", "--rect", "225,448,405,503", "--appearance", "missing", p},
-		{"--dry-run", "--format", "pades", "--rect", "225,448,405,503", "--appearance", "way", "--image", logo16, p},
-		{"--dry-run", "--format", "pades", "--appearance", "way", p},
+		{"--dry-run", "--format", "pades", "--rect", "225,448,405,503", "--appearance", "logo", "--image", logo16, p},
+		{"--dry-run", "--format", "pades", "--appearance", "logo", p},
 	} {
 		if e := executeOperation(c, "sign", args...); ExitCode(e) != 2 {
 			t.Fatalf("%v: exit=%d %v", args, ExitCode(e), e)
@@ -99,7 +99,7 @@ func TestAppearanceRestrictedPerProfile(t *testing.T) {
 		t.Fatal("service contacted", f.calls)
 	}
 	for _, args := range [][]string{
-		{"profile", "set-appearances", "test", "--allow", "way", "--default", "semplice"},
+		{"profile", "set-appearances", "test", "--allow", "logo", "--default", "semplice"},
 		{"profile", "set-appearances", "test", "--allow", "unknown"},
 		{"appearance", "add", "bad", "--image", filepath.Join(dir, "a.pdf")},
 	} {
@@ -141,21 +141,21 @@ func TestAllowListCannotBeBypassed(t *testing.T) {
 		t.Fatal("--image bypassed the allow list", e)
 	}
 	// Allow list without a default: an explicit appearance is required.
-	if e := run("profile", "set-appearances", "test", "--allow", "way", "--default", ""); e != nil {
+	if e := run("profile", "set-appearances", "test", "--allow", "logo", "--default", ""); e != nil {
 		t.Fatal(safeError(e))
 	}
 	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--rect", "10,10,100,60", p); ExitCode(e) != 2 {
 		t.Fatal("plain signature outside the allow list", e)
 	}
-	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--rect", "10,10,100,60", "--appearance", "way", p); e != nil {
+	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--rect", "10,10,100,60", "--appearance", "logo", p); e != nil {
 		t.Fatal("allowed appearance rejected", e)
 	}
 	// set-appearances changes only the given flags.
-	if e := run("profile", "set-appearances", "test", "--default", "way"); e != nil {
+	if e := run("profile", "set-appearances", "test", "--default", "logo"); e != nil {
 		t.Fatal(safeError(e))
 	}
 	_, cfg, _ := c.config()
-	if got := cfg.Profiles["test"]; len(got.Appearances) != 1 || got.DefaultAppearance != "way" {
+	if got := cfg.Profiles["test"]; len(got.Appearances) != 1 || got.DefaultAppearance != "logo" {
 		t.Fatal("set-appearances reset the allow list", got)
 	}
 	// No allow list: any image is fine.

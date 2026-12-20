@@ -117,10 +117,10 @@ solo la riga del nome. `--image` usa un'immagine qualsiasi (PNG o JPEG, massimo 
 ### Aspetti con nome
 
 ```sh
-./aruba-sign appearance add way --image /percorso/logo-way.png
+./aruba-sign appearance add logo --image /percorso/logo.png
 ./aruba-sign appearance add semplice
 ./aruba-sign appearance list
-./aruba-sign profile set-appearances personale --allow way,semplice --default way
+./aruba-sign profile set-appearances personale --allow logo,semplice --default logo
 ```
 
 Ogni profilo può limitare gli aspetti utilizzabili (`--allow`, vuoto = tutti) e
@@ -134,8 +134,8 @@ Per firmare più PDF con una sola chiamata (una sessione, un OTP), ciascuno nell
 propria pagina e nel proprio riquadro:
 
 ```sh
-./aruba-sign sign --format pades --appearance way --placements piano.json --dry-run a.pdf b/c.pdf
-./aruba-sign sign --format pades --appearance way --placements piano.json --manifest esito.json a.pdf b/c.pdf
+./aruba-sign sign --format pades --appearance logo --placements piano.json --dry-run a.pdf b/c.pdf
+./aruba-sign sign --format pades --appearance logo --placements piano.json --manifest esito.json a.pdf b/c.pdf
 ```
 
 `piano.json` associa a ogni PDF pagina e riquadro, con le stesse regole di `--page`

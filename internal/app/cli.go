@@ -121,6 +121,7 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 				return &Error{Code: 2, Kind: "usage", Message: "valore non valido per --color: usare auto, always, never"}
 			}
 			c.setColors(c.Color)
+			c.updateNotice(cmd, time.Now())
 			return nil
 		}}
 	// Help and version go through here: a write that fails is an error.
@@ -138,7 +139,7 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 	f.MarkHidden("non-interactive")
 	f.Var(choice(&c.Color, "auto", "auto|always|never"), "color", "colori")
 	f.BoolVar(&c.noColor, "no-color", false, "come --color=never")
-	root.AddCommand(c.profileCommand(), c.appearanceCommand(), c.verifyCommand(false), c.verifyCommand(true), c.extractCommand(), c.doctorCommand(), c.capabilitiesCommand(), c.versionCommand())
+	root.AddCommand(c.profileCommand(), c.appearanceCommand(), c.verifyCommand(false), c.verifyCommand(true), c.extractCommand(), c.doctorCommand(), c.capabilitiesCommand(), c.versionCommand(), c.skillCommand(), c.upgradeCommand())
 	for _, op := range []string{"sign", "cosign", "countersign", "timestamp"} {
 		root.AddCommand(c.operationCommand(op))
 	}

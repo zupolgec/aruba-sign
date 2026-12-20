@@ -41,6 +41,7 @@ func Main(args []string, in io.Reader, out, errout io.Writer) int {
 
 	c := &CLI{In: in, Out: out, Err: errout}
 	c.scanGlobalFlags(args)
+	removeOldBinary()
 	done := make(chan error, 1)
 	go func() { done <- c.run(ctx, args) }()
 	var received os.Signal
