@@ -128,6 +128,31 @@ sceglierne uno predefinito, usato quando si indica solo `--rect`. Con un elenco
 non sono ammessi `--image` liberi; senza predefinito serve `--appearance`.
 `set-appearances` modifica solo le opzioni indicate.
 
+### Firma di certificazione PAdES (DocMDP)
+
+Di default `sign --format pades` appone una firma di approvazione (senza DocMDP).
+Con `--certify 1|2|3` appone invece una firma di certificazione conforme a
+ISO 32000 (`/Reference` `/DocMDP` con `/Data` al catalogo e `/Perms << /DocMDP ... >>`):
+
+```sh
+./aruba-sign sign --format pades --certify 1 documento.pdf   # nessuna modifica ammessa
+./aruba-sign sign --format pades --certify 2 documento.pdf   # compilazione moduli e firme
+./aruba-sign sign --format pades --certify 3 documento.pdf   # moduli, firme e commenti
+```
+
+`--certify` è ammesso solo con `sign --format pades` e solo come prima firma del
+documento (i PDF già firmati o marcati vengono rifiutati prima delle credenziali,
+anche in `--dry-run`). È combinabile con firma visibile (`--rect`, `--page`,
+`--placements`) e dati DSS. Dry-run, report, manifest, `verify` e `inspect`
+riportano `doc_mdp`.
+
+Limiti noti: questa CLI rifiuta di modificare PDF già certificati (`cosign --format pades`
+e `timestamp --format pades` escono con codice 8 anche per P=2/P=3, perché la validazione
+generale DocMDP/FieldMDP non è implementata). Quando sono raggiungibili i dati di revoca,
+la CLI aggiunge una revisione DSS (PAdES-LT) anche dopo una certificazione P=1, come
+ammesso da ISO 32000-2 §12.8.2.2.2 e accettato da `aruba-sign verify`; validatori
+strettamente limitati a ISO 32000-1 possono segnalarla come modifica successiva.
+
 ### Posizione diversa per ogni file
 
 Per firmare più PDF con una sola chiamata (una sessione, un OTP), ciascuno nella

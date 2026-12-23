@@ -77,13 +77,17 @@ func (w *pdfUpdate) stream(id uint32, dict string, data []byte) {
 }
 
 // preparePAdES appends the signature revision with an empty /Contents and
-// returns the digest the signer must sign.
-func preparePAdES(input []byte, a *Appearance, signer string, at time.Time) (p padesPrepared, err error) {
+// returns the digest the signer must sign. docMDP is 0 for an approval
+// signature, or 1..3 for a DocMDP certification signature.
+func preparePAdES(input []byte, a *Appearance, signer string, at time.Time, docMDP int) (p padesPrepared, err error) {
 	defer func() {
 		if recover() != nil {
 			err = fail(2, "pdf", "struttura PDF non gestibile per la firma")
 		}
 	}()
+	if docMDP < 0 || docMDP > 3 {
+		return p, fail(2, "certify", "valore non valido per --certify: usare 1 (nessuna modifica), 2 (moduli e firme) oppure 3 (moduli, firme e commenti)")
+	}
 	r, e := pdf.NewReader(bytes.NewReader(input), int64(len(input)))
 	if e != nil {
 		return p, fail(2, "pdf", "PDF non leggibile")
@@ -94,8 +98,21 @@ func preparePAdES(input []byte, a *Appearance, signer string, at time.Time) (p p
 	}
 	size := trailer.Key("Size").Int64()
 	root := trailer.Key("Root")
-	if size <= 0 || size > math.MaxInt32 || !trailer.KeyIsRef("Root") || root.Kind() != pdf.Dict {
+	rootID, rootGen, rootOK := trailer.KeyRef("Root")
+	if size <= 0 || size > math.MaxInt32 || !rootOK || root.Kind() != pdf.Dict {
 		return p, fail(2, "pdf", "trailer PDF non valido")
+	}
+	if docMDP > 0 {
+		if !root.Key("Perms").IsNull() {
+			return p, fail(8, "pdf_permissions", "modifica di PDF cifrati o certificati non supportata")
+		}
+		hasSig, e := pdfHasAnySignature(r)
+		if e != nil {
+			return p, e
+		}
+		if hasSig {
+			return p, fail(2, "already_signed", "PDF già firmato: una firma di certificazione può essere solo la prima firma del documento")
+		}
 	}
 	prev, xrefStream, e := lastXref(input)
 	if e != nil {
@@ -128,6 +145,9 @@ func preparePAdES(input []byte, a *Appearance, signer string, at time.Time) (p p
 	const byteRangeWidth = 48
 	var sig bytes.Buffer
 	sig.WriteString("<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /ETSI.CAdES.detached")
+	if docMDP > 0 {
+		fmt.Fprintf(&sig, " /Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P %d /V /1.2 >> /Data %d %d R >>]", docMDP, rootID, rootGen)
+	}
 	fmt.Fprintf(&sig, " /M %s /Name %s /ByteRange [", pdfDate(at), pdfText(signer))
 	byteRangeAt := sig.Len()
 	sig.WriteString(strings.Repeat(" ", byteRangeWidth))
@@ -161,11 +181,15 @@ func preparePAdES(input []byte, a *Appearance, signer string, at time.Time) (p p
 	w.object(pageID, pageGen, serializeDict(page, map[string]string{"Annots": string(appendArray(page, "Annots", widgetRef))}))
 
 	// The form gains the field; Fields is written inline in the form, and the
-	// catalog is rewritten only when the form is missing or inline.
+	// catalog is rewritten when the form is missing or inline, or when a
+	// certification signature adds /Perms.
+	rootOverrides := map[string]string{}
+	if docMDP > 0 {
+		rootOverrides["Perms"] = fmt.Sprintf("<< /DocMDP %d 0 R >>", sigID)
+	}
 	acroForm := root.Key("AcroForm")
-	rootID, rootGen := objID(root)
 	if acroForm.Kind() != pdf.Dict {
-		w.object(rootID, rootGen, serializeDict(root, map[string]string{"AcroForm": "<< /Fields [" + widgetRef + "] /SigFlags 3 >>"}))
+		rootOverrides["AcroForm"] = "<< /Fields [" + widgetRef + "] /SigFlags 3 >>"
 	} else {
 		body := serializeDict(acroForm, map[string]string{
 			"SigFlags": strconv.FormatInt(acroForm.Key("SigFlags").Int64()|3, 10),
@@ -175,8 +199,11 @@ func preparePAdES(input []byte, a *Appearance, signer string, at time.Time) (p p
 			id, gen := objID(acroForm)
 			w.object(id, gen, body)
 		} else {
-			w.object(rootID, rootGen, serializeDict(root, map[string]string{"AcroForm": string(body)}))
+			rootOverrides["AcroForm"] = string(body)
 		}
+	}
+	if len(rootOverrides) > 0 {
+		w.object(rootID, rootGen, serializeDict(root, rootOverrides))
 	}
 	if e := w.finish(trailer, prev, xrefStream); e != nil {
 		return p, e
@@ -191,15 +218,16 @@ func preparePAdES(input []byte, a *Appearance, signer string, at time.Time) (p p
 	h.Write(data[:p.contentsStart])
 	h.Write(data[p.contentsEnd:])
 	p.data, p.digest = data, h.Sum(nil)
-	if e := checkPrepared(data, pageNumber, widgetID, byteRange); e != nil {
+	if e := checkPrepared(data, pageNumber, widgetID, sigID, byteRange, docMDP); e != nil {
 		return p, e
 	}
 	return p, nil
 }
 
 // checkPrepared reads the prepared file back before anything is signed: the
-// widget must be on the requested page and in the form, with this ByteRange.
-func checkPrepared(data []byte, pageNumber int, widgetID uint32, byteRange string) (err error) {
+// widget must be on the requested page and in the form, with this ByteRange
+// and, for a certification signature, consistent /Perms and /Reference entries.
+func checkPrepared(data []byte, pageNumber int, widgetID, sigID uint32, byteRange string, docMDP int) (err error) {
 	bad := fail(2, "pdf", "revisione di firma preparata non coerente: nessuna firma richiesta")
 	defer func() {
 		if recover() != nil {
@@ -210,7 +238,8 @@ func checkPrepared(data []byte, pageNumber int, widgetID uint32, byteRange strin
 	if e != nil {
 		return bad
 	}
-	root := r.Trailer().Key("Root")
+	trailer := r.Trailer()
+	root := trailer.Key("Root")
 	pages, e := pdfPages(root)
 	if e != nil || pageNumber > len(pages) {
 		return bad
@@ -227,13 +256,26 @@ func checkPrepared(data []byte, pageNumber int, widgetID uint32, byteRange strin
 	if w.IsNull() || has(root.Key("AcroForm").Key("Fields")).IsNull() {
 		return bad
 	}
-	br := w.Key("V").Key("ByteRange")
+	sig := w.Key("V")
+	br := sig.Key("ByteRange")
 	var got []string
 	for i := 0; i < br.Len(); i++ {
 		got = append(got, strconv.FormatInt(br.Index(i).Int64(), 10))
 	}
 	if strings.Join(got, " ") != byteRange {
 		return bad
+	}
+	if docMDP > 0 {
+		permID, _, permOK := root.Key("Perms").KeyRef("DocMDP")
+		rootID, rootGen, rootOK := trailer.KeyRef("Root")
+		dataID, dataGen, dataOK := sig.Key("Reference").Index(0).KeyRef("Data")
+		perm, permErr := docMDPPermission(sig, rootID, rootGen)
+		if !permOK || permID != sigID || permErr != nil || perm != docMDP || !rootOK || !dataOK || dataID != rootID || dataGen != rootGen {
+			return bad
+		}
+	}
+	if _, _, e := signatureValues(r); e != nil {
+		return fail(2, "pdf", "modulo PDF con troppi campi o struttura troppo profonda: nessuna firma richiesta")
 	}
 	return nil
 }

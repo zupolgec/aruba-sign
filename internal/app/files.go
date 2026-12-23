@@ -82,7 +82,7 @@ func prepare(paths []string, dir, operation, format string) ([]Input, error) {
 					return nil, e
 				}
 				if len(ss) > 0 {
-					return nil, fail(2, "already_signed", "PDF già firmato: usare cosign")
+					return nil, inFile(abs, fail(2, "already_signed", "PDF già firmato: usare cosign"))
 				}
 			}
 		}

@@ -79,6 +79,7 @@ type Report struct {
 	Backend       string       `json:"backend,omitempty"`
 	EvaluatedAt   time.Time    `json:"evaluated_at"`
 	TimestampMode string       `json:"timestamp_mode,omitempty"`
+	DocMDP        int          `json:"doc_mdp,omitempty"`
 	Warnings      []string     `json:"warnings,omitempty"`
 	Results       []FileResult `json:"results"`
 }
@@ -746,7 +747,23 @@ func (w *errWriter) Write(p []byte) (int, error) {
 	return n, e
 }
 
+func docMDPDescription(p int) string {
+	switch p {
+	case 1:
+		return "nessuna modifica"
+	case 2:
+		return "moduli e firme"
+	case 3:
+		return "moduli, firme e commenti"
+	default:
+		return ""
+	}
+}
+
 func (c *CLI) printText(r Report) {
+	if r.DocMDP > 0 {
+		fmt.Fprintf(c.Out, "certificazione PAdES: DocMDP P=%d (%s)\n", r.DocMDP, docMDPDescription(r.DocMDP))
+	}
 	for _, w := range r.Warnings {
 		fmt.Fprintln(c.Out, c.outPaint(ansiYellow, "attenzione:")+" "+w)
 	}
@@ -767,7 +784,11 @@ func (c *CLI) printText(r Report) {
 			var printSignatures func([]SignatureReport, string)
 			printSignatures = func(ss []SignatureReport, indent string) {
 				for _, s := range ss {
-					fmt.Fprintf(c.Out, "%sfirma %s %s (marche=%d)\n", indent, s.ID, s.Subject, len(s.Timestamps))
+					extra := ""
+					if s.DocMDP > 0 {
+						extra = fmt.Sprintf(", certificazione P=%d", s.DocMDP)
+					}
+					fmt.Fprintf(c.Out, "%sfirma %s %s (marche=%d%s)\n", indent, s.ID, s.Subject, len(s.Timestamps), extra)
 					c.printChecks(indent+"  ", s.Checks)
 					for _, t := range s.Timestamps {
 						c.printChecks(indent+"  marca: ", t.Checks)
@@ -863,7 +884,7 @@ func (c *CLI) doctorCommand() *cobra.Command {
 }
 func (c *CLI) capabilitiesCommand() *cobra.Command {
 	return &cobra.Command{Use: "capabilities", Args: cobra.NoArgs, Short: "Capacità implementate; non effettua firme di prova", RunE: func(cmd *cobra.Command, args []string) error {
-		implemented := []string{"cades", "pades", "pades-placements", "batch", "cosign-cades", "cosign-pades", "countersign-cades", "timestamp-tsr", "timestamp-tsd", "timestamp-cades", "timestamp-pades", "inspect", "extract", "verify-integrity", "verify-trusted", "1password", "keychain", "native-totp", "credentials-fd"}
+		implemented := []string{"cades", "pades", "pades-certify", "pades-placements", "batch", "cosign-cades", "cosign-pades", "countersign-cades", "timestamp-tsr", "timestamp-tsd", "timestamp-cades", "timestamp-pades", "inspect", "extract", "verify-integrity", "verify-trusted", "1password", "keychain", "native-totp", "credentials-fd"}
 		unsupported := []string{"qualified", "hash-only-sign", "lt-lta", "pades-countersign", "pdf-semantic-revision-validation"}
 		if c.JSON {
 			return c.emit(map[string]any{"schema_version": 1, "version": Version, "backend": "arss-soap", "document_transfer": "full", "implemented": implemented, "unsupported": unsupported, "account_entitlements": "not_probed", "timestamp_off": "unsupported"})

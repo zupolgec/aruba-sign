@@ -134,7 +134,13 @@ simulato, SOAP e TSA simulati; nessuna operazione reale implicita.
 - PDF: gap Contents/ByteRange, confronto ristretto delle revisioni DSS,
   rifiuto di modifica estranea al DSS; file di regressione live opzionale.
   Object stream condivisi decodificati una volta, budget per documento proporzionali
-  alla dimensione; PDF con 200.000 oggetti verificabile.
+  alla dimensione; PDF con 200.000 oggetti verificabile. Firme PAdES di
+  certificazione (`--certify 1|2|3`, DocMDP `/Reference` e `/Perms`) verificate
+  con PKI sintetica, round-trip `verify`/`inspect`, DSS e struttura su fixture
+  PDF/A sintetiche (controlli incrociati `qpdf` e `pdfsig` eseguiti in locale
+  quando presenti nel PATH; nessuna prova veraPDF su PDF/A certificati, Acrobat
+  o Aruba live). Questa CLI rifiuta comunque `cosign` e `timestamp --format pades`
+  su PDF certificati (exit 8) anche per P=2/P=3.
 - `--data` rifiutato sui PDF e confrontato col contenuto dei TSD; OCSP scaricato in
   linea valutato all'ora corrente anche per marche passate; per certificati già
   scaduti OCSP e CRL correnti non valgono come prova di non revoca.

@@ -12,6 +12,7 @@ import (
 	"encoding/asn1"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"image"
 	"image/color"
@@ -19,6 +20,7 @@ import (
 	"image/png"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -734,5 +736,594 @@ func TestLocalPAdESFlattensLogoOnlyForPDFA1(t *testing.T) {
 		if im.Key("SMask").IsNull() != flat {
 			t.Fatalf("PDF/A-%s: soft mask present %v", part, !im.Key("SMask").IsNull())
 		}
+	}
+}
+
+func assertCertifyStructure(t *testing.T, r *pdf.Reader, wantDocMDP int) {
+	t.Helper()
+	root := r.Trailer().Key("Root")
+	rootID, rootGen, rootOK := r.Trailer().KeyRef("Root")
+	if !rootOK {
+		t.Fatal("missing indirect /Root")
+	}
+	w := widgetOn(t, r, 1)
+	sig := w.Key("V")
+	sigID, sigGen, sigOK := w.KeyRef("V")
+	if !sigOK {
+		t.Fatal("missing indirect /V")
+	}
+	if wantDocMDP == 0 {
+		if !root.Key("Perms").IsNull() {
+			t.Fatalf("approval signature must not set /Perms: %v", root.Key("Perms"))
+		}
+		if !sig.Key("Reference").IsNull() {
+			t.Fatalf("approval signature must not set /Reference: %v", sig.Key("Reference"))
+		}
+		return
+	}
+	permID, permGen, permOK := root.Key("Perms").KeyRef("DocMDP")
+	if !permOK || permID != sigID || permGen != sigGen {
+		t.Fatalf("/Perms /DocMDP = (%d %d %v), want (%d %d true)", permID, permGen, permOK, sigID, sigGen)
+	}
+	refs := sig.Key("Reference")
+	if refs.Len() != 1 {
+		t.Fatalf("/Reference length = %d, want 1", refs.Len())
+	}
+	sr := refs.Index(0)
+	if sr.Key("Type").Name() != "SigRef" || sr.Key("TransformMethod").Name() != "DocMDP" {
+		t.Fatalf("bad SigRef: %v", sr)
+	}
+	tp := sr.Key("TransformParams")
+	if tp.Key("Type").Name() != "TransformParams" || tp.Key("P").Int64() != int64(wantDocMDP) || tp.Key("V").Name() != "1.2" {
+		t.Fatalf("bad TransformParams: %v", tp)
+	}
+	dataID, dataGen, dataOK := sr.KeyRef("Data")
+	if !dataOK || dataID != rootID || dataGen != rootGen {
+		t.Fatalf("/Reference /Data = (%d %d %v), want catalog (%d %d true)", dataID, dataGen, dataOK, rootID, rootGen)
+	}
+}
+
+// TestLocalPAdESCertifyDocMDP covers default approval and DocMDP P=1, P=2, P=3
+// certification signatures, round-trip verification (integrity, trusted, CLI
+// verify/inspect) and cross-checks with qpdf and pdfsig when installed.
+func TestLocalPAdESCertifyDocMDP(t *testing.T) {
+	qpdfPath, _ := exec.LookPath("qpdf")
+	pdfsigPath, _ := exec.LookPath("pdfsig")
+
+	for _, tc := range []struct {
+		name  string
+		level int
+		extra []string
+	}{
+		{"approval default", 0, nil},
+		{"certify P=1 invisible", 1, []string{"--certify", "1"}},
+		{"certify P=2 visible", 2, []string{"--certify", "2", "--rect", "50,60,250,120"}},
+		{"certify P=3 visible", 3, []string{"--certify", "3", "--rect", "50,60,250,120"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, f, dir := integrationCLI(t)
+			pageStream := "BT /F1 12 Tf 10 10 Td (Hello certify) Tj ET"
+			input := buildPDF([]string{
+				"<< /Type /Catalog /Pages 2 0 R >>",
+				"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+				"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+				fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(pageStream), pageStream),
+				helvetica,
+			}, 0)
+			path := filepath.Join(dir, "input.pdf")
+			os.WriteFile(path, input, 0600)
+
+			args := append([]string{"--format", "pades"}, tc.extra...)
+			args = append(args, path)
+			if e := executeOperation(c, "sign", args...); e != nil {
+				t.Fatal(safeError(e))
+			}
+
+			var report Report
+			if e := json.Unmarshal(c.Out.(*bytes.Buffer).Bytes(), &report); e != nil {
+				t.Fatal(e)
+			}
+			if report.DocMDP != tc.level {
+				t.Fatalf("report.DocMDP = %d, want %d", report.DocMDP, tc.level)
+			}
+			if len(report.Results) != 1 || report.Results[0].Outcome != "completed" || report.Results[0].Verification == nil {
+				t.Fatalf("unexpected report: %+v", report.Results)
+			}
+			if got := report.Results[0].Verification.Signatures[0].DocMDP; got != tc.level {
+				t.Fatalf("report signature DocMDP = %d, want %d", got, tc.level)
+			}
+
+			r, out := signedOutput(t, dir, "input.signed.pdf")
+			if !bytes.HasPrefix(out, input) {
+				t.Fatal("original bytes not preserved")
+			}
+			assertCertifyStructure(t, r, tc.level)
+
+			// Round-trip verify with integrity policy.
+			v, e := Verify(context.Background(), out, VerifyOptions{Policy: "integrity", Offline: true})
+			if e != nil || v.Outcome != "valid" || len(v.Signatures) != 1 || v.Signatures[0].DocMDP != tc.level {
+				t.Fatalf("integrity verify: err=%v v=%+v", e, v)
+			}
+
+			// Round-trip verify with CLI verify and inspect (JSON + text).
+			signedPath := filepath.Join(dir, "input.signed.pdf")
+			rootsPath := filepath.Join(dir, "roots.pem")
+			var rootsPEM bytes.Buffer
+			pem.Encode(&rootsPEM, &pem.Block{Type: "CERTIFICATE", Bytes: f.signer.Root.Raw})
+			os.WriteFile(rootsPath, rootsPEM.Bytes(), 0600)
+
+			res := runCLI(t, nil, nil, "verify", "--json", "--policy", "integrity", "--offline", signedPath)
+			if res.code != 0 || res.stderr != "" {
+				t.Fatalf("cli verify integrity: %+v", res)
+			}
+			var vr Report
+			if e := json.Unmarshal([]byte(res.stdout), &vr); e != nil {
+				t.Fatal(e)
+			}
+			if len(vr.Results) != 1 || vr.Results[0].Verification == nil || vr.Results[0].Verification.Signatures[0].DocMDP != tc.level {
+				t.Fatalf("cli verify doc_mdp: %+v", vr)
+			}
+
+			resText := runCLI(t, nil, nil, "inspect", signedPath)
+			if resText.code != 0 {
+				t.Fatalf("cli inspect text: %+v", resText)
+			}
+			if tc.level > 0 {
+				want := fmt.Sprintf("certificazione P=%d", tc.level)
+				if !strings.Contains(resText.stdout, want) {
+					t.Fatalf("inspect text missing %q:\n%s", want, resText.stdout)
+				}
+			} else if strings.Contains(resText.stdout, "certificazione") {
+				t.Fatalf("approval inspect text must not claim certification:\n%s", resText.stdout)
+			}
+
+			// Round-trip verify --policy trusted (offline without OCSP evidence: trust passes, revocation unknown -> exit 6).
+			resTrusted := runCLI(t, nil, nil, "verify", "--json", "--policy", "trusted", "--offline", "--trust-roots", rootsPath, signedPath)
+			if resTrusted.code != 6 {
+				t.Fatalf("cli verify trusted: got exit %d, want 6: %+v", resTrusted.code, resTrusted)
+			}
+			var vt Report
+			if e := json.Unmarshal([]byte(resTrusted.stdout), &vt); e != nil {
+				t.Fatal(e)
+			}
+			if vt.Results[0].Verification.Signatures[0].Checks["trust"] != Passed {
+				t.Fatalf("trusted check failed: %+v", vt.Results[0].Verification.Signatures[0].Checks)
+			}
+
+			if qpdfPath != "" {
+				cmd := exec.Command(qpdfPath, "--check", signedPath)
+				if qout, qe := cmd.CombinedOutput(); qe != nil {
+					t.Fatalf("qpdf --check failed: %v\n%s", qe, qout)
+				}
+			}
+			if pdfsigPath != "" {
+				cmd := exec.Command(pdfsigPath, "-nocert", signedPath)
+				pout, pe := cmd.CombinedOutput()
+				if pe != nil {
+					t.Fatalf("pdfsig failed: %v\n%s", pe, pout)
+				}
+				ps := string(pout)
+				if !strings.Contains(ps, "Signature is Valid.") {
+					t.Fatalf("pdfsig did not validate signature:\n%s", ps)
+				}
+				if !strings.Contains(ps, "Total document signed") {
+					t.Fatalf("pdfsig did not report full document signed:\n%s", ps)
+				}
+			}
+		})
+	}
+}
+
+// Certification must write /Perms into the catalog even when AcroForm is an
+// indirect object, and work with inline AcroForm, xref streams and PDF/A.
+func TestLocalPAdESCertifyIndirectAcroFormXrefStreamAndPDFA(t *testing.T) {
+	indirectAcroForm := buildPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Annots [5 0 R] >>",
+		"<< /Fields [5 0 R] >>",
+		"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /Rect [0 0 0 0] /P 3 0 R >>",
+	}, 0)
+	inlineAcroForm := buildPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] >> >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>",
+	}, 0)
+	for _, tc := range []struct {
+		name  string
+		input []byte
+		level int
+	}{
+		{"indirect AcroForm with empty sig field", indirectAcroForm, 2},
+		{"inline AcroForm", inlineAcroForm, 1},
+		{"xref stream", testPDFXrefStream(), 3},
+		{"PDF/A-1b", pdfaDocument("1"), 1},
+		{"PDF/A-2b", pdfaDocument("2"), 2},
+		{"PDF/A-3b", pdfaDocument("3"), 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, out := mustSign(t, tc.input, "--certify", fmt.Sprint(tc.level), "--rect", "50,60,250,110")
+			assertCertifyStructure(t, r, tc.level)
+			v, e := Verify(context.Background(), out, VerifyOptions{Policy: "integrity", Offline: true})
+			if e != nil || v.Outcome != "valid" || len(v.Signatures) != 1 || v.Signatures[0].DocMDP != tc.level {
+				t.Fatalf("verify: err=%v v=%+v", e, v)
+			}
+			if tc.name == "indirect AcroForm with empty sig field" {
+				// Both the existing empty field and the new certification field stay in AcroForm.
+				if _, _, ok := r.Trailer().Key("Root").KeyRef("AcroForm"); !ok {
+					t.Fatal("indirect /AcroForm reference was lost")
+				}
+				if n := r.Trailer().Key("Root").Key("AcroForm").Key("Fields").Len(); n != 2 {
+					t.Fatalf("expected 2 fields, got %d", n)
+				}
+			}
+		})
+	}
+}
+
+// Adding PAdES-LT validation data (DSS) after a certification signature keeps
+// /Perms /DocMDP intact and verifies cleanly for P=1, P=2 and P=3.
+func TestLocalPAdESCertifyWithDSS(t *testing.T) {
+	for _, level := range []int{1, 2, 3} {
+		t.Run(fmt.Sprintf("P=%d", level), func(t *testing.T) {
+			c, f, dir := integrationCLI(t)
+			signer, fetch, _ := ltvPKI(t)
+			f.signer = signer
+			c.revocationFetch = fetch
+			path := filepath.Join(dir, "input.pdf")
+			os.WriteFile(path, testPDFWithInfo(), 0600)
+			if e := executeOperation(c, "sign", "--format", "pades", "--certify", fmt.Sprint(level), "--rect", "50,60,250,110", path); e != nil {
+				t.Fatal(safeError(e))
+			}
+			r, out := signedOutput(t, dir, "input.signed.pdf")
+			assertCertifyStructure(t, r, level)
+			if r.Trailer().Key("Root").Key("DSS").Key("OCSPs").Len() != 1 {
+				t.Fatal("DSS not added")
+			}
+			v, e := Verify(context.Background(), out, VerifyOptions{Policy: "integrity", Offline: true})
+			if e != nil || v.Outcome != "valid" || v.Checks["validation_data_update"] != Passed || v.Signatures[0].DocMDP != level {
+				t.Fatalf("verify with DSS: err=%v v=%+v", e, v)
+			}
+		})
+	}
+}
+
+// Round-trip certification policy check: a second signature after P=1 makes
+// verification fail; after P=2 or P=3 it stays valid.
+func TestLocalPAdESCertifyLaterSignaturePolicy(t *testing.T) {
+	second := pki(t, false)
+	signSecond := func(d []byte) []byte { return detachedCMS(t, d, second, nil) }
+	for _, tc := range []struct {
+		level   int
+		outcome string
+	}{
+		{1, "invalid"},
+		{2, "valid"},
+		{3, "valid"},
+	} {
+		t.Run(fmt.Sprintf("P=%d", tc.level), func(t *testing.T) {
+			_, certified := mustSign(t, testPDF(), "--certify", fmt.Sprint(tc.level))
+			withSecond := padesRaw(t, certified, signSecond)
+			v, e := Verify(context.Background(), withSecond, VerifyOptions{Policy: "integrity", Offline: true})
+			if e != nil {
+				t.Fatal(e)
+			}
+			if v.Outcome != tc.outcome {
+				t.Fatalf("P=%d with second signature: outcome=%s want=%s checks=%v sigs=%+v", tc.level, v.Outcome, tc.outcome, v.Checks, v.Signatures)
+			}
+			if v.Signatures[0].DocMDP != tc.level || v.Signatures[1].DocMDP != 0 {
+				t.Fatalf("unexpected DocMDP values: %d, %d", v.Signatures[0].DocMDP, v.Signatures[1].DocMDP)
+			}
+		})
+	}
+}
+
+func TestLocalPAdESCertifyDryRunAndManifest(t *testing.T) {
+	c, f, dir := integrationCLI(t)
+	path := filepath.Join(dir, "doc.pdf")
+	os.WriteFile(path, testPDF(), 0600)
+
+	// Dry-run JSON includes doc_mdp without contacting remote services.
+	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--certify", "2", path); e != nil {
+		t.Fatal(safeError(e))
+	}
+	var dryReport Report
+	if e := json.Unmarshal(c.Out.(*bytes.Buffer).Bytes(), &dryReport); e != nil {
+		t.Fatal(e)
+	}
+	if dryReport.DocMDP != 2 || len(dryReport.Results) != 1 || dryReport.Results[0].Outcome != "planned" {
+		t.Fatalf("dry-run report: %+v", dryReport)
+	}
+	if len(f.calls) != 0 {
+		t.Fatal("service contacted during dry-run", f.calls)
+	}
+
+	// Dry-run text shows the certification level.
+	c.JSON = false
+	c.Out = &bytes.Buffer{}
+	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--certify", "2", path); e != nil {
+		t.Fatal(safeError(e))
+	}
+	if text := c.Out.(*bytes.Buffer).String(); !strings.Contains(text, "DocMDP P=2 (moduli e firme)") {
+		t.Fatalf("dry-run text missing certification info:\n%s", text)
+	}
+
+	// Approval dry-run omits doc_mdp from JSON and text.
+	c.JSON = true
+	c.Out = &bytes.Buffer{}
+	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", path); e != nil {
+		t.Fatal(safeError(e))
+	}
+	if strings.Contains(c.Out.(*bytes.Buffer).String(), "doc_mdp") {
+		t.Fatalf("approval dry-run must omit doc_mdp: %s", c.Out.(*bytes.Buffer).String())
+	}
+
+	// Real sign writes manifest with doc_mdp.
+	manifest := filepath.Join(dir, "manifest.json")
+	c.Out = &bytes.Buffer{}
+	if e := executeOperation(c, "sign", "--format", "pades", "--certify", "3", "--manifest", manifest, path); e != nil {
+		t.Fatal(safeError(e))
+	}
+	mb, e := os.ReadFile(manifest)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var mReport Report
+	if e := json.Unmarshal(mb, &mReport); e != nil {
+		t.Fatal(e)
+	}
+	if mReport.DocMDP != 3 || mReport.Results[0].Verification == nil || mReport.Results[0].Verification.Signatures[0].DocMDP != 3 {
+		t.Fatalf("manifest missing doc_mdp: %+v", mReport)
+	}
+}
+
+func TestLocalPAdESCertifyValidationErrors(t *testing.T) {
+	c, f, dir := integrationCLI(t)
+	pdfPath := filepath.Join(dir, "doc.pdf")
+	os.WriteFile(pdfPath, testPDF(), 0600)
+
+	// Disallowed with CAdES (explicit or default).
+	for _, args := range [][]string{
+		{"--format", "cades", "--certify", "1", pdfPath},
+		{"--certify", "2", pdfPath},
+		{"--dry-run", "--format", "cades", "--certify", "3", pdfPath},
+	} {
+		e := executeOperation(c, "sign", args...)
+		if ExitCode(e) != 2 || errorKind(e) != "certify" {
+			t.Fatalf("%v: got exit=%d kind=%s err=%v", args, ExitCode(e), errorKind(e), e)
+		}
+	}
+
+	// Invalid --certify values (including empty string) are refused without echoing.
+	for _, bad := range []string{"0", "4", "-1", "p1", "xyz", ""} {
+		e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--certify", bad, pdfPath)
+		if ExitCode(e) != 2 || errorKind(e) != "certify" {
+			t.Fatalf("--certify %q: got exit=%d kind=%s err=%v", bad, ExitCode(e), errorKind(e), e)
+		}
+		if bad != "" && strings.Contains(e.Error(), bad) {
+			t.Fatalf("--certify %q echoed invalid value: %v", bad, e)
+		}
+	}
+
+	// Disallowed on cosign, countersign, timestamp with consistent certify error kind.
+	for _, op := range []string{"cosign", "countersign", "timestamp"} {
+		e := c.run(context.Background(), []string{op, "--format", "pades", "--certify", "1", pdfPath})
+		if ExitCode(e) != 2 || errorKind(e) != "certify" || !strings.Contains(e.Error(), "--certify") {
+			t.Fatalf("%s --certify: got exit=%d kind=%s err=%v", op, ExitCode(e), errorKind(e), e)
+		}
+	}
+
+	// Already signed PDF (approval) cannot be certified; error names the file.
+	_, approvalSigned := mustSign(t, testPDF())
+	signedPath := filepath.Join(dir, "already-signed.pdf")
+	os.WriteFile(signedPath, approvalSigned, 0600)
+	for _, dry := range []bool{true, false} {
+		args := []string{"--format", "pades", "--certify", "1", signedPath}
+		if dry {
+			args = append([]string{"--dry-run"}, args...)
+		}
+		e := executeOperation(c, "sign", args...)
+		if ExitCode(e) != 2 || errorKind(e) != "already_signed" || !strings.Contains(e.Error(), "certificazione") || !strings.Contains(e.Error(), "already-signed.pdf") {
+			t.Fatalf("already signed (dry=%v): exit=%d kind=%s err=%v", dry, ExitCode(e), errorKind(e), e)
+		}
+	}
+
+	// Already DocTimeStamped PDF cannot be certified.
+	tsa := pki(t, true)
+	stamped, e := pdfTimestamp(context.Background(), testPDF(), mockTSA(t, tsa))
+	if e != nil {
+		t.Fatal(e)
+	}
+	stampedPath := filepath.Join(dir, "stamped.pdf")
+	os.WriteFile(stampedPath, stamped, 0600)
+	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--certify", "2", stampedPath); ExitCode(e) != 2 || errorKind(e) != "already_signed" {
+		t.Fatalf("already timestamped: exit=%d kind=%s err=%v", ExitCode(e), errorKind(e), e)
+	}
+
+	// Already certified PDF is refused before credentials.
+	_, certified := mustSign(t, testPDF(), "--certify", "2")
+	certPath := filepath.Join(dir, "already-certified.pdf")
+	os.WriteFile(certPath, certified, 0600)
+	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--certify", "2", certPath); ExitCode(e) != 8 || errorKind(e) != "pdf_permissions" {
+		t.Fatalf("already certified: exit=%d kind=%s err=%v", ExitCode(e), errorKind(e), e)
+	}
+
+	// Orphan signature dictionary (removed from AcroForm /Fields) is still refused.
+	orphan := appendRevision(t, approvalSigned, func(cat string) string {
+		return regexp.MustCompile(`/AcroForm <<[^>]*>>`).ReplaceAllString(cat, `/AcroForm << /Fields [] >>`)
+	}, nil)
+	orphanPath := filepath.Join(dir, "orphan-sig.pdf")
+	os.WriteFile(orphanPath, orphan, 0600)
+	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--certify", "1", orphanPath); ExitCode(e) != 2 || errorKind(e) != "already_signed" || !strings.Contains(e.Error(), "orphan-sig.pdf") {
+		t.Fatalf("orphan signature: exit=%d kind=%s err=%v", ExitCode(e), errorKind(e), e)
+	}
+
+	// Signature hidden deeper than 32 levels in AcroForm /Fields must fail preflight instead of being skipped.
+	deepObjs := []string{
+		"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>",
+	}
+	for i := 0; i < 34; i++ {
+		nextID := 5 + i
+		if i < 33 {
+			deepObjs = append(deepObjs, fmt.Sprintf("<< /T (G%d) /Kids [%d 0 R] >>", i, nextID))
+		} else {
+			deepObjs = append(deepObjs, "<< /FT /Sig /T (DeepSig) >>")
+		}
+	}
+	deepPath := filepath.Join(dir, "deep-fields.pdf")
+	os.WriteFile(deepPath, buildPDF(deepObjs, 0), 0600)
+	if e := executeOperation(c, "sign", "--dry-run", "--format", "pades", "--certify", "1", deepPath); e == nil {
+		t.Fatal("deep AcroForm field tree accepted for certification")
+	}
+
+	// Direct preparePAdES guards against invalid docMDP, orphan signatures, and already-signed PDFs.
+	if _, e := preparePAdES(approvalSigned, nil, "Signer", time.Now(), 2); ExitCode(e) != 2 || errorKind(e) != "already_signed" {
+		t.Fatalf("preparePAdES already signed: exit=%d kind=%s err=%v", ExitCode(e), errorKind(e), e)
+	}
+	if _, e := preparePAdES(orphan, nil, "Signer", time.Now(), 2); ExitCode(e) != 2 || errorKind(e) != "already_signed" {
+		t.Fatalf("preparePAdES orphan signature: exit=%d kind=%s err=%v", ExitCode(e), errorKind(e), e)
+	}
+	if _, e := preparePAdES(testPDF(), nil, "Signer", time.Now(), 4); ExitCode(e) != 2 || errorKind(e) != "certify" {
+		t.Fatalf("preparePAdES invalid docMDP: exit=%d kind=%s err=%v", ExitCode(e), errorKind(e), e)
+	}
+
+	if len(f.calls) != 0 {
+		t.Fatal("service must never be contacted on validation errors", f.calls)
+	}
+}
+
+// Review regressions for DocMDP verification: out-of-range /P values,
+// non-first DocMDP signatures, duplicate DocMDP signatures, and mismatched
+// /Catalog /Perms /DocMDP links must fail verification and never emit invalid
+// doc_mdp values in JSON.
+func TestVerifyRejectsInvalidDocMDP(t *testing.T) {
+	first, second := pki(t, false), pki(t, false)
+	sign := func(p testPKI) func([]byte) []byte {
+		return func(d []byte) []byte { return detachedCMS(t, d, p, nil) }
+	}
+
+	// Out-of-range /P values (4, -1, 0) fail doc_mdp and stay omitted from JSON.
+	for _, badP := range []int{4, -1, 0} {
+		doc := padesEdited(t, testPDF(), certify(t, badP), sign(first))
+		v, e := Verify(context.Background(), doc, VerifyOptions{Policy: "integrity", Offline: true})
+		if e != nil {
+			t.Fatalf("/P %d: unexpected error %v", badP, e)
+		}
+		if v.Outcome != "invalid" || v.Signatures[0].Checks["doc_mdp"] != Failed || v.Signatures[0].DocMDP != 0 {
+			t.Fatalf("/P %d: outcome=%s checks=%v doc_mdp=%d", badP, v.Outcome, v.Signatures[0].Checks, v.Signatures[0].DocMDP)
+		}
+	}
+
+	// Approval signature followed by a second signature claiming DocMDP P=2 must be invalid.
+	approval := padesRaw(t, testPDF(), sign(first))
+	secondDocMDP := padesEdited(t, approval, certify(t, 2), sign(second))
+	v, e := Verify(context.Background(), secondDocMDP, VerifyOptions{Policy: "integrity", Offline: true})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if v.Outcome != "invalid" || v.Signatures[1].Checks["doc_mdp"] != Failed || v.Signatures[1].DocMDP != 0 {
+		t.Fatalf("second signature DocMDP accepted: outcome=%s sigs=%+v", v.Outcome, v.Signatures)
+	}
+
+	// Two DocMDP signatures in the same document must both fail doc_mdp.
+	_, firstCert := mustSign(t, testPDF(), "--certify", "2")
+	bothDocMDP := padesEdited(t, firstCert, certify(t, 2), sign(second))
+	v, e = Verify(context.Background(), bothDocMDP, VerifyOptions{Policy: "integrity", Offline: true})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if v.Outcome != "invalid" || v.Signatures[0].Checks["doc_mdp"] != Failed || v.Signatures[1].Checks["doc_mdp"] != Failed || v.Signatures[0].DocMDP != 0 || v.Signatures[1].DocMDP != 0 {
+		t.Fatalf("duplicate DocMDP accepted: outcome=%s sigs=%+v", v.Outcome, v.Signatures)
+	}
+
+	// A signature with /Reference /DocMDP but no /Catalog /Perms /DocMDP is not reported as catalog certification.
+	noPerms := padesEdited(t, testPDF(), certify(t, 2), sign(first))
+	v, e = Verify(context.Background(), noPerms, VerifyOptions{Policy: "integrity", Offline: true})
+	if e != nil || v.Outcome != "valid" || v.Signatures[0].DocMDP != 0 {
+		t.Fatalf("no /Perms DocMDP: err=%v outcome=%s doc_mdp=%d", e, v.Outcome, v.Signatures[0].DocMDP)
+	}
+
+	// Malformed /TransformParams (string) and /Data pointing to a page (3 0 R) must fail doc_mdp.
+	replaceSigRef := func(ref string) func([]byte) {
+		return func(b []byte) {
+			name := []byte("/Name (" + strings.Repeat("X", 160) + ")")
+			i := bytes.LastIndex(b, name)
+			if i < 0 {
+				t.Fatal("signature name not found")
+			}
+			copy(b[i:], append([]byte(ref), bytes.Repeat([]byte(" "), len(name)-len(ref))...))
+		}
+	}
+	for _, tc := range []struct {
+		name, ref string
+	}{
+		{"string TransformParams", "/Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams (bad) /Data 1 0 R >>]"},
+		{"Data points to page", "/Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /P 2 /V /1.2 >> /Data 3 0 R >>]"},
+	} {
+		doc := padesEdited(t, testPDF(), replaceSigRef(tc.ref), sign(first))
+		v, e := Verify(context.Background(), doc, VerifyOptions{Policy: "integrity", Offline: true})
+		if e != nil {
+			t.Fatalf("%s: unexpected error %v", tc.name, e)
+		}
+		if v.Outcome != "invalid" || v.Signatures[0].Checks["doc_mdp"] != Failed || v.Signatures[0].DocMDP != 0 {
+			t.Fatalf("%s: outcome=%s checks=%v doc_mdp=%d", tc.name, v.Outcome, v.Signatures[0].Checks, v.Signatures[0].DocMDP)
+		}
+	}
+
+	// Unresolvable /Catalog /Perms /DocMDP reference must fail verification.
+	danglingBase := buildPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP 999 0 R >> >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>",
+	}, 0)
+	danglingSigned := padesRaw(t, danglingBase, sign(first))
+	v, e = Verify(context.Background(), danglingSigned, VerifyOptions{Policy: "integrity", Offline: true})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if v.Outcome != "invalid" || v.Checks["doc_mdp"] != Failed || v.Signatures[0].DocMDP != 0 {
+		t.Fatalf("dangling /Perms /DocMDP accepted: outcome=%s checks=%v sigs=%+v", v.Outcome, v.Checks, v.Signatures)
+	}
+}
+
+// A PDF right at maxSignatureFieldNodes (100 groups * 999 kids = 100,000 nodes)
+// must be refused in preflight before any remote signing call, since adding the
+// new signature field would push it over the verify limit.
+func TestLocalPAdESRefusesFieldLimitBoundaryBeforeSigning(t *testing.T) {
+	// 100 groups, each with 999 references to a shared leaf field -> 100 + 99,900 = 100,000 nodes.
+	var topRefs []string
+	var objs []string
+	objs = append(objs,
+		"", // placeholder for catalog (1)
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>",
+		"<< /FT /Tx /T (Leaf) >>", // obj 4: shared leaf
+	)
+	kids := strings.TrimSpace(strings.Repeat("4 0 R ", 999))
+	for i := 0; i < 100; i++ {
+		id := len(objs) + 1
+		topRefs = append(topRefs, fmt.Sprintf("%d 0 R", id))
+		objs = append(objs, fmt.Sprintf("<< /T (G%d) /Kids [%s] >>", i, kids))
+	}
+	objs[0] = fmt.Sprintf("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [%s] >> >>", strings.Join(topRefs, " "))
+	input := buildPDF(objs, 0)
+
+	c, f, dir := integrationCLI(t)
+	path := filepath.Join(dir, "at-limit.pdf")
+	os.WriteFile(path, input, 0600)
+	for _, args := range [][]string{
+		{"--dry-run", "--format", "pades", path},
+		{"--dry-run", "--format", "pades", "--certify", "2", path},
+		{"--format", "pades", "--certify", "2", path},
+	} {
+		e := executeOperation(c, "sign", args...)
+		if ExitCode(e) != 2 {
+			t.Fatalf("%v: got exit=%d err=%v, want 2", args, ExitCode(e), e)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("remote service must not be called at field limit: %v", f.calls)
 	}
 }

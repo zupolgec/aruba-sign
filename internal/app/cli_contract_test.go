@@ -154,11 +154,30 @@ func TestCLIUsageErrorsNameTheFix(t *testing.T) {
 	if r := runCLI(t, nil, nil, "verify", "-x", file); !strings.Contains(r.stderr, "opzione sconosciuta -x") {
 		t.Fatalf("shorthand: %+v", r)
 	}
-	for _, args := range [][]string{{"sign", "--format", "xyz"}, {"sign", "--session", "xyz"}, {"sign", "--timestamp", "xyz"}} {
+	for _, args := range [][]string{{"sign", "--format", "xyz"}, {"sign", "--session", "xyz"}, {"sign", "--timestamp", "xyz"}, {"sign", "--format", "pades", "--certify", "xyz"}} {
 		r := runCLI(t, nil, nil, append(args, file)...)
-		if r.code != 2 || !strings.Contains(r.stderr, args[1]) || strings.Contains(r.stderr, "xyz") {
+		flag := args[1]
+		if len(args) > 3 {
+			flag = args[3]
+		}
+		if r.code != 2 || !strings.Contains(r.stderr, flag) || strings.Contains(r.stderr, "xyz") {
 			t.Fatalf("%v: %+v", args, r)
 		}
+	}
+	for _, args := range [][]string{
+		{"sign", "--format", "cades", "--certify", "1"},
+		{"cosign", "--format", "pades", "--certify", "1"},
+		{"countersign", "--certify", "1"},
+		{"timestamp", "--format", "pades", "--certify", "1"},
+	} {
+		env = jsonError(t, runCLI(t, nil, nil, append(append([]string{"--json"}, args...), file)...), 2)
+		if env.Error.Kind != "certify" {
+			t.Fatalf("%v: got kind=%q, want certify", args, env.Error.Kind)
+		}
+	}
+	// --certify stays hidden from cosign --help.
+	if h := runCLI(t, nil, nil, "cosign", "--help"); h.code != 0 || strings.Contains(h.stdout, "--certify") {
+		t.Fatalf("cosign --help should hide --certify: %+v", h)
 	}
 
 	r = runCLI(t, nil, nil, "verify", "--nope", file)

@@ -36,7 +36,7 @@ import (
 // by makeCMS into /Contents exactly, without normalising them to DER.
 func padesRaw(t *testing.T, input []byte, makeCMS func(digest []byte) []byte) []byte {
 	t.Helper()
-	p, e := preparePAdES(input, nil, "TEST SIGNER", time.Now())
+	p, e := preparePAdES(input, nil, "TEST SIGNER", time.Now(), 0)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -630,7 +630,7 @@ func TestTextReportNamesFailedChecksAndWarnings(t *testing.T) {
 // (same length) before the digest is taken: edit receives the prepared bytes.
 func padesEdited(t *testing.T, input []byte, edit func([]byte), makeCMS func(digest []byte) []byte) []byte {
 	t.Helper()
-	p, e := preparePAdES(input, nil, strings.Repeat("X", 160), time.Now())
+	p, e := preparePAdES(input, nil, strings.Repeat("X", 160), time.Now(), 0)
 	if e != nil {
 		t.Fatal(e)
 	}

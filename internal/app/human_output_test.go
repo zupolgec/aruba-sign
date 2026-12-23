@@ -63,7 +63,7 @@ func TestCLIHumanListsAndConfirmations(t *testing.T) {
 	if r = runCLI(t, nil, nil, "--config", config, "profile", "set-appearances", "tsa", "--allow", "semplice"); r.code != 0 || !strings.Contains(r.stdout, "semplice") {
 		t.Fatalf("set-appearances: %+v", r)
 	}
-	if r = runCLI(t, nil, nil, "capabilities"); r.code != 0 || !strings.Contains(r.stdout, "cades\timplementata\n") || !strings.Contains(r.stdout, "qualified\tnon supportata\n") {
+	if r = runCLI(t, nil, nil, "capabilities"); r.code != 0 || !strings.Contains(r.stdout, "cades\timplementata\n") || !strings.Contains(r.stdout, "pades-certify\timplementata\n") || !strings.Contains(r.stdout, "qualified\tnon supportata\n") {
 		t.Fatalf("capabilities: %+v", r)
 	}
 }

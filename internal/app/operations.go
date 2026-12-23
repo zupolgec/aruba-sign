@@ -28,7 +28,7 @@ func unknownOutcomeWarning(e error) string {
 }
 
 func (c *CLI) operationCommand(operation string) *cobra.Command {
-	var format, mode, target, tsaName, sessionMode, manifest string
+	var format, mode, target, tsaName, sessionMode, manifest, certify string
 	var all, dry, keepGoing bool
 	var otpFD, credentialsFD, page int
 	var manualOTP bool
@@ -46,6 +46,22 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		}
 		if operation == "timestamp" && format != "cades" && format != "pades" && format != "tsr" && format != "tsd" {
 			return fail(2, "format", "valore non valido per --format: usare tsr, tsd, cades oppure pades")
+		}
+		certifyLevel := 0
+		if cmd.Flags().Changed("certify") {
+			if operation != "sign" || format != "pades" {
+				return &Error{Code: 2, Kind: "certify", Message: "--certify è disponibile solo con sign --format pades", Hint: "usare aruba-sign sign --format pades --certify 1|2|3 su un PDF non firmato"}
+			}
+			switch certify {
+			case "1":
+				certifyLevel = 1
+			case "2":
+				certifyLevel = 2
+			case "3":
+				certifyLevel = 3
+			default:
+				return fail(2, "certify", "valore non valido per --certify: usare 1 (nessuna modifica), 2 (moduli e firme) oppure 3 (moduli, firme e commenti)")
+			}
 		}
 		if operation == "countersign" && format != "cades" {
 			return fail(8, "pades_counter", "per PDF usare cosign; controfirma PAdES non supportata")
@@ -135,7 +151,21 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		}
 		inputs, e := prepare(args, c.OutputDir, operation, format)
 		if e != nil {
+			if certifyLevel > 0 && errorKind(e) == "already_signed" {
+				msg := "PDF già firmato: una firma di certificazione può essere solo la prima firma del documento"
+				if prefix, _, ok := strings.Cut(e.Error(), ": "); ok && strings.HasSuffix(strings.ToLower(prefix), ".pdf") {
+					msg = prefix + ": " + msg
+				}
+				return fail(2, "already_signed", msg)
+			}
 			return e
+		}
+		if certifyLevel > 0 {
+			for _, in := range inputs {
+				if e := checkUncertifiedInput(in.Data); e != nil {
+					return inFile(in.Path, e)
+				}
+			}
 		}
 		// appearances holds the visible signature of each input, nil when invisible.
 		appearances := make([]*Appearance, len(inputs))
@@ -226,6 +256,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		report := newReport(operation)
 		report.Backend = "arss-soap"
 		report.TimestampMode = mode
+		report.DocMDP = certifyLevel
 		if dry {
 			for i, in := range inputs {
 				report.Results = append(report.Results, FileResult{Input: in.Path, Output: in.Output, InputSHA256: fingerprint(in.Data), Outcome: "planned", Placement: appearances[i].placement()})
@@ -401,7 +432,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				switch operation {
 				case "sign", "cosign":
 					if format == "pades" {
-						output, result.Warnings, e = localPAdES(ctx, client, in.Data, creds, cert, otp, session, withAppText(appearances[index], cert.Cert), c.fetcher())
+						output, result.Warnings, e = localPAdES(ctx, client, in.Data, creds, cert, otp, session, withAppText(appearances[index], cert.Cert), certifyLevel, c.fetcher())
 					} else {
 						output, e = client.Sign(ctx, in.Data, creds, cert.ID, otp, session, operation == "cosign")
 					}
@@ -486,6 +517,9 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				}
 				if e == nil && cert.Cert != nil && operation != "timestamp" && !newSignaturesUseCertificate(ctx, in.Data, v, opts, operation, fingerprint(cert.Cert.Raw)) {
 					e = fail(5, "certificate", "il risultato non contiene il certificato atteso")
+				}
+				if e == nil && certifyLevel > 0 && (len(v.Signatures) != 1 || v.Signatures[0].DocMDP != certifyLevel) {
+					e = fail(5, "certify", "il risultato non riporta la certificazione DocMDP richiesta")
 				}
 				if e == nil {
 					result.Verification = &v
@@ -599,6 +633,10 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 		f.IntVar(&credentialsFD, "credentials-fd", -1, `username e password da descriptor privato >=3: {"username": ..., "password": ...}`)
 	}
 	f.BoolVar(&manualOTP, "manual-otp", false, "richiedi OTP su terminale con input nascosto")
+	f.Var(choice(&certify, "", "1|2|3"), "certify", "firma di certificazione PAdES (DocMDP): 1 nessuna modifica, 2 moduli e firme, 3 moduli, firme e commenti")
+	if operation != "sign" {
+		f.MarkHidden("certify")
+	}
 	if operation == "sign" || operation == "cosign" {
 		f.IntVar(&page, "page", 0, "pagina della firma visibile PAdES (default 1)")
 		f.StringVar(&rect, "rect", "", "firma visibile PAdES: x1,y1,x2,y2 in punti, origine in basso a sinistra")
@@ -785,8 +823,8 @@ func withAppText(a *Appearance, cert *x509.Certificate) *Appearance {
 // localPAdES writes the signature revision locally and has Aruba sign only
 // its digest: exactly one remote signing call, never repeated. Validation
 // data (DSS) follow when they can be gathered.
-func localPAdES(ctx context.Context, client *SOAPClient, data []byte, creds Credentials, cert Certificate, otp, session string, a *Appearance, fetch fetchFunc) ([]byte, []string, error) {
-	p, e := preparePAdES(data, a, holderName(cert.Cert), time.Now())
+func localPAdES(ctx context.Context, client *SOAPClient, data []byte, creds Credentials, cert Certificate, otp, session string, a *Appearance, docMDP int, fetch fetchFunc) ([]byte, []string, error) {
+	p, e := preparePAdES(data, a, holderName(cert.Cert), time.Now(), docMDP)
 	if e != nil {
 		return nil, nil, e
 	}

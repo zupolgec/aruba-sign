@@ -59,7 +59,13 @@ La presenza di un token non dimostra da sola né fiducia nella TSA né validità
 ### F-01 — Firma nuova
 
 - CAdES attached `.p7m` per qualunque contenuto binario; nessuna conversione del file.
-- PAdES per PDF: firma invisibile come default; firma visibile con `--rect`, `--page`,
+- PAdES per PDF: firma invisibile di approvazione come default; firma di
+  certificazione opzionale con `--certify 1|2|3` (DocMDP: `1` nessuna modifica,
+  `2` moduli e firme, `3` moduli, firme e commenti), consentita solo su `sign
+  --format pades` come prima firma del documento (`/Reference` `/DocMDP` e
+  `/Perms << /DocMDP ... >>` nel catalogo). Questa CLI non modifica PDF già
+  certificati (`cosign --format pades` e `timestamp --format pades` rifiutano con
+  codice 8 anche su P=2/P=3). Firma visibile con `--rect`, `--page`,
   `--text`, `--image` e aspetti con nome per profilo (`--appearance`), impostazione
   dell'app Aruba Sign, disegnata dalla CLI (provata live su documenti sintetici). In un batch,
   `--placements piano.json` assegna pagina e riquadro a ogni file con una sola
@@ -171,6 +177,7 @@ aruba-sign capabilities --profile personale --json
 
 aruba-sign sign --profile personale --format cades --timestamp required a.pdf b.xml
 aruba-sign sign --profile personale --format pades --timestamp required a.pdf b.pdf
+aruba-sign sign --profile personale --format pades --certify 1 a.pdf
 aruba-sign cosign --format cades --timestamp required firmato.p7m
 aruba-sign cosign --format pades --timestamp required firmato.pdf
 aruba-sign inspect firmato.p7m --json

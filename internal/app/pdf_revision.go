@@ -25,6 +25,11 @@ func pdfModificationAllowed(data []byte) (err error) {
 	if !r.Trailer().Key("Encrypt").IsNull() || !r.Trailer().Key("Root").Key("Perms").IsNull() {
 		return fail(8, "pdf_permissions", "modifica di PDF cifrati o certificati non supportata")
 	}
+	// Reserve one slot for the new signature field so signing never exceeds
+	// signatureValues's limit and gets rejected after Aruba has signed.
+	if _, _, e := signatureValuesLimit(r, maxSignatureFieldNodes-1); e != nil {
+		return fail(2, "pdf", "modulo PDF con troppi campi o struttura troppo profonda")
+	}
 	for _, x := range r.Xref() {
 		v := r.Resolve(x.Ptr(), x.Ptr())
 		if !v.Key("Lock").IsNull() || v.Key("Type").Name() == "Sig" && v.Key("Reference").Len() > 0 {

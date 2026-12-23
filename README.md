@@ -47,6 +47,7 @@ Dai sorgenti: Go 1.27, `make build install` (la versione viene dal tag git).
 aruba-sign profile add personale --store 1password --account mio.1password.com --vault Firma --item "Aruba firma"
 aruba-sign doctor
 aruba-sign sign --format pades contratto.pdf
+aruba-sign sign --format pades --certify 1 contratto.pdf
 aruba-sign verify --policy integrity contratto.pdf
 ```
 

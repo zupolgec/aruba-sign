@@ -3,6 +3,17 @@
 Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
 [SemVer](https://semver.org/lang/it/). Il tag git `vX.Y.Z` è la fonte della versione.
 
+## [0.4.0] - 2026-12-23
+
+### Aggiunto
+- Supporto opzionale alle firme PAdES di certificazione (DocMDP) su
+  `aruba-sign sign --format pades` tramite `--certify 1|2|3` (`1` nessuna modifica,
+  `2` moduli e firme, `3` moduli, firme e commenti), con `/Reference` `/DocMDP`
+  e `/Perms << /DocMDP ... >>` conformi a ISO 32000 e firma di approvazione come
+  default. Rifiutato su formati diversi da `pades`, altri comandi e PDF già firmati.
+- Campo opzionale `doc_mdp` nei report JSON (`sign`, `--dry-run`, `--manifest`,
+  `verify`, `inspect`) e indicazione testuale della certificazione.
+
 ## [0.3.1] - 2026-12-20
 
 ### Corretto

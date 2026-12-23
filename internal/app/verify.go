@@ -10,10 +10,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +47,7 @@ type SignatureReport struct {
 	RevisionEnd       int64             `json:"revision_end,omitempty"`
 	CoversCurrent     bool              `json:"covers_current_revision"`
 	CAdES             bool              `json:"cades_attributes"`
+	DocMDP            int               `json:"doc_mdp,omitempty"`
 	Warnings          []string          `json:"warnings,omitempty"`
 }
 type TimestampReport struct {
@@ -560,9 +563,12 @@ type pdfEnvelope struct {
 	RevisionEnd  int64
 	Timestamp    bool
 	// Key names the signature dictionary; DocMDP is the certification
-	// permission P (0 for an ordinary signature).
-	Key    string
-	DocMDP int64
+	// permission P (1..3, or 0 for an ordinary signature).
+	Key         string
+	DocMDP      int
+	DocMDPErr   string
+	HasPermsMDP bool
+	PermsDocMDP string
 }
 
 func pdfEnvelopes(data []byte) (out []pdfEnvelope, err error) {
@@ -577,7 +583,19 @@ func pdfEnvelopes(data []byte) (out []pdfEnvelope, err error) {
 		return nil, fail(5, "pdf", "PDF non valido")
 	}
 	visited := map[string]bool{}
-	values, keys := signatureValues(rdr)
+	values, keys, e := signatureValues(rdr)
+	if e != nil {
+		return nil, e
+	}
+	hasPermsMDP := false
+	permsDocMDP := ""
+	if perms := rdr.Trailer().Key("Root").Key("Perms"); perms.Kind() == pdf.Dict && slices.Contains(perms.Keys(), "DocMDP") {
+		hasPermsMDP = true
+		if id, gen, ok := perms.KeyRef("DocMDP"); ok && !perms.Key("DocMDP").IsNull() {
+			permsDocMDP = signatureKey(id, gen)
+		}
+	}
+	rootID, rootGen, _ := rdr.Trailer().KeyRef("Root")
 	for field, v := range values {
 		br := v.Key("ByteRange")
 		if br.Len() != 4 {
@@ -626,7 +644,12 @@ func pdfEnvelopes(data []byte) (out []pdfEnvelope, err error) {
 		content = append(content, data[:b]...)
 		content = append(content, data[c:c+d]...)
 		docTimestamp := v.Key("Type").Name() == "DocTimeStamp" || v.Key("SubFilter").Name() == "ETSI.RFC3161"
-		out = append(out, pdfEnvelope{cms, content, c + d, docTimestamp, keys[field], docMDPPermission(v)})
+		docMDP, mdpErr := docMDPPermission(v, rootID, rootGen)
+		errMsg := ""
+		if mdpErr != nil {
+			errMsg = mdpErr.Error()
+		}
+		out = append(out, pdfEnvelope{cms, content, c + d, docTimestamp, keys[field], docMDP, errMsg, hasPermsMDP, permsDocMDP})
 	}
 	return out, nil
 }
@@ -639,20 +662,33 @@ func coversRest(data []byte, end int64) bool {
 	return end <= int64(len(data)) && len(bytes.Trim(data[end:], pdfWhitespace)) == 0
 }
 
+const maxSignatureFieldNodes = 100_000
+
 // signatureValues returns the signature dictionaries of the document's
 // signature fields. A signature dictionary no field refers to is not part of
-// the document and must not count as a signature.
-func signatureValues(rdr *pdf.Reader) ([]pdf.Value, []string) {
+// the document and must not count as a signature. An incomplete scan (beyond
+// depth or field limits) returns an error instead of silently hiding fields.
+func signatureValues(rdr *pdf.Reader) ([]pdf.Value, []string, error) {
+	return signatureValuesLimit(rdr, maxSignatureFieldNodes)
+}
+
+func signatureValuesLimit(rdr *pdf.Reader, maxNodes int) ([]pdf.Value, []string, error) {
 	var out []pdf.Value
 	var keys []string
 	seen := 0
-	var walk func(fields pdf.Value, inherited string, depth int)
-	walk = func(fields pdf.Value, inherited string, depth int) {
-		if depth > 32 {
-			return
+	var walk func(fields pdf.Value, inherited string, depth int) error
+	walk = func(fields pdf.Value, inherited string, depth int) error {
+		if fields.Len() == 0 {
+			return nil
 		}
-		for i := 0; i < fields.Len() && seen < 100_000; i++ {
+		if depth > 32 {
+			return fail(5, "pdf", "albero dei campi firma PDF oltre il limite analizzabile")
+		}
+		for i := 0; i < fields.Len(); i++ {
 			seen++
+			if seen > maxNodes {
+				return fail(5, "pdf", "numero di campi firma PDF oltre il limite analizzabile")
+			}
 			f := fields.Index(i)
 			ft := f.Key("FT").Name()
 			if ft == "" {
@@ -666,11 +702,67 @@ func signatureValues(rdr *pdf.Reader) ([]pdf.Value, []string) {
 				}
 				keys = append(keys, key)
 			}
-			walk(f.Key("Kids"), ft, depth+1)
+			if e := walk(f.Key("Kids"), ft, depth+1); e != nil {
+				return e
+			}
+		}
+		return nil
+	}
+	if e := walk(rdr.Trailer().Key("Root").Key("AcroForm").Key("Fields"), "", 0); e != nil {
+		return nil, nil, e
+	}
+	return out, keys, nil
+}
+
+// pdfHasAnySignature reports whether the PDF contains any signature or
+// document timestamp, either in AcroForm fields or as an orphan signature
+// dictionary in the cross-reference table.
+func pdfHasAnySignature(r *pdf.Reader) (bool, error) {
+	// Reserve one slot for the new signature field so signing never pushes
+	// a document past maxSignatureFieldNodes and fails post-sign verify.
+	vals, _, e := signatureValuesLimit(r, maxSignatureFieldNodes-1)
+	if e != nil {
+		return false, e
+	}
+	if len(vals) > 0 {
+		return true, nil
+	}
+	for _, x := range r.Xref() {
+		v := r.Resolve(x.Ptr(), x.Ptr())
+		if v.Kind() != pdf.Dict {
+			continue
+		}
+		typ := v.Key("Type").Name()
+		if typ == "Sig" || typ == "DocTimeStamp" {
+			return true, nil
+		}
+		if !v.Key("ByteRange").IsNull() && !v.Key("Contents").IsNull() {
+			return true, nil
 		}
 	}
-	walk(rdr.Trailer().Key("Root").Key("AcroForm").Key("Fields"), "", 0)
-	return out, keys
+	return false, nil
+}
+
+// checkUncertifiedInput verifies that a PDF has no existing signatures or
+// timestamps (including orphan signature objects) before certifying it.
+func checkUncertifiedInput(data []byte) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = fail(2, "pdf", "struttura PDF non analizzabile")
+		}
+	}()
+	r, e := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
+	if e != nil {
+		return fail(2, "pdf", "PDF non leggibile")
+	}
+	has, e := pdfHasAnySignature(r)
+	if e != nil {
+		return e
+	}
+	if has {
+		return fail(2, "already_signed", "PDF già firmato: una firma di certificazione può essere solo la prima firma del documento")
+	}
+	return nil
 }
 func verifyPDF(ctx context.Context, data []byte, opts VerifyOptions) (Verification, error) {
 	r := Verification{Format: "pades", Policy: opts.Policy, Outcome: "valid", Checks: map[string]Check{}}
@@ -681,6 +773,21 @@ func verifyPDF(ctx context.Context, data []byte, opts VerifyOptions) (Verificati
 	if len(envs) == 0 {
 		r.Outcome = "unsigned"
 		return r, nil
+	}
+	earliestEnd := int64(math.MaxInt64)
+	docMDPCount := 0
+	hasPermsMDP := false
+	matchedPermsMDP := false
+	for _, env := range envs {
+		if env.RevisionEnd < earliestEnd {
+			earliestEnd = env.RevisionEnd
+		}
+		if env.HasPermsMDP {
+			hasPermsMDP = true
+		}
+		if !env.Timestamp && (env.DocMDP > 0 || env.DocMDPErr != "") {
+			docMDPCount++
+		}
 	}
 	latest := int64(0)
 	// For each envelope: its signature reports and whether it verified.
@@ -717,10 +824,31 @@ func verifyPDF(ctx context.Context, data []byte, opts VerifyOptions) (Verificati
 		for i := range ss {
 			ss[i].RevisionEnd = env.RevisionEnd
 			ss[i].CoversCurrent = coversRest(data, env.RevisionEnd)
+			if env.DocMDPErr != "" {
+				ss[i].Checks["doc_mdp"] = Failed
+				ss[i].Warnings = append(ss[i].Warnings, env.DocMDPErr)
+			} else if env.DocMDP > 0 {
+				if env.RevisionEnd != earliestEnd || docMDPCount > 1 {
+					ss[i].Checks["doc_mdp"] = Failed
+					ss[i].Warnings = append(ss[i].Warnings, "firma DocMDP non valida: la certificazione deve essere unica e la prima firma del documento")
+				} else if env.HasPermsMDP {
+					if env.PermsDocMDP == "" || env.PermsDocMDP != env.Key {
+						ss[i].Checks["doc_mdp"] = Failed
+						ss[i].Warnings = append(ss[i].Warnings, "firma DocMDP non corrisponde a /Perms /DocMDP nel catalogo")
+					} else {
+						matchedPermsMDP = true
+						ss[i].DocMDP = env.DocMDP
+					}
+				}
+			}
 			valid[n] = valid[n] && ss[i].Checks["signature"] == Passed
 			reports[n] = append(reports[n], len(r.Signatures)+i)
 		}
 		r.Signatures = append(r.Signatures, ss...)
+	}
+	if hasPermsMDP && !matchedPermsMDP {
+		r.Checks["doc_mdp"] = Failed
+		r.Warnings = append(r.Warnings, "riferimento /Perms /DocMDP nel catalogo non valido")
 	}
 	if len(envs) > 1 {
 		r.Checks["revision_modifications"] = laterRevisions(data, envs, valid, reports, &r)

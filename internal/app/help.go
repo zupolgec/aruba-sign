@@ -79,6 +79,8 @@ Per l'aiuto su un comando: "{{.CommandPath}} [comando] --help".{{end}}
 var examples = map[string]string{
 	"aruba-sign sign": `  # PDF firmato PAdES, con marca se il profilo ha una TSA
   aruba-sign sign --format pades contratto.pdf
+  # firma PAdES di certificazione (DocMDP P=1 nessuna modifica, P=2 moduli e firme, P=3 anche commenti)
+  aruba-sign sign --format pades --certify 1 contratto.pdf
   # firma visibile in basso a sinistra della prima pagina
   aruba-sign sign --format pades --rect 36,36,236,96 contratto.pdf
   # più file in una sessione, provando prima senza firmare

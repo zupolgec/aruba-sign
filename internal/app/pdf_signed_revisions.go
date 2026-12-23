@@ -340,19 +340,54 @@ func drawsNothingAll(v pdf.Value, depth int) bool {
 	return rect.Len() == 4 && (rect.Index(2).Float64() == rect.Index(0).Float64() || rect.Index(3).Float64() == rect.Index(1).Float64())
 }
 
-// docMDPPermission returns the DocMDP P of a certification signature, 0 for
-// an ordinary signature.
-func docMDPPermission(sig pdf.Value) int64 {
+// docMDPPermission returns the DocMDP P (1..3) of a certification signature,
+// 0 for an ordinary signature, or an error when a DocMDP reference is
+// malformed (invalid /TransformParams, out-of-range /P, /Data not pointing at
+// the catalog, or multiple DocMDP references in one signature).
+// ISO 32000-1 Table 254 allows 1, 2, 3, defaulting to 2 only when /P is absent.
+func docMDPPermission(sig pdf.Value, rootID uint32, rootGen uint16) (int, error) {
 	refs := sig.Key("Reference")
+	found := 0
+	perm := 0
 	for i := 0; i < refs.Len(); i++ {
 		r := refs.Index(i)
 		if r.Key("TransformMethod").Name() != "DocMDP" {
 			continue
 		}
-		if p := r.Key("TransformParams").Key("P"); p.Kind() == pdf.Integer {
-			return p.Int64()
+		found++
+		if found > 1 {
+			return 0, fail(5, "doc_mdp", "riferimenti DocMDP multipli nella stessa firma")
 		}
-		return 2
+		if r.KeyIsRef("Data") || !r.Key("Data").IsNull() {
+			id, gen, ok := r.KeyRef("Data")
+			if !ok || id != rootID || gen != rootGen {
+				return 0, fail(5, "doc_mdp", "riferimento DocMDP /Data non punta al catalogo")
+			}
+		}
+		tp := r.Key("TransformParams")
+		if tp.IsNull() {
+			perm = 2
+			continue
+		}
+		if tp.Kind() != pdf.Dict {
+			return 0, fail(5, "doc_mdp", "parametro DocMDP /TransformParams non valido")
+		}
+		if v := tp.Key("V"); !v.IsNull() && v.Name() != "1.2" {
+			return 0, fail(5, "doc_mdp", "versione DocMDP /V non supportata")
+		}
+		p := tp.Key("P")
+		if p.IsNull() {
+			perm = 2
+			continue
+		}
+		if p.Kind() != pdf.Integer {
+			return 0, fail(5, "doc_mdp", "parametro DocMDP /P non valido")
+		}
+		v := p.Int64()
+		if v < 1 || v > 3 {
+			return 0, fail(5, "doc_mdp", "parametro DocMDP /P fuori intervallo (ammessi 1, 2 o 3)")
+		}
+		perm = int(v)
 	}
-	return 0
+	return perm, nil
 }

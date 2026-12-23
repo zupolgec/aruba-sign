@@ -71,6 +71,14 @@ Never ask for passwords, OTP codes or seeds in chat.
 3. Sign:
    - `.p7m` (default, any file): `aruba-sign sign --format cades --timestamp auto --json FILE...`
    - signed PDF that stays a PDF: `aruba-sign sign --format pades --timestamp auto --json FILE.pdf`
+   - PAdES certification signature (DocMDP), only if the user explicitly asks to
+     certify the PDF: add `--certify 1|2|3` (`1` no changes allowed, `2` form filling
+     and signatures, `3` form filling, signatures and annotations). Only valid for
+     `sign --format pades` as the first signature of an unsigned PDF (refused on
+     already signed PDFs, CAdES, `cosign` and `timestamp`); default without `--certify`
+     is an approval signature. Dry run, report, manifest and `verify`/`inspect` include
+     `doc_mdp`. Note: this CLI refuses to `cosign` or `timestamp --format pades` an
+     already certified PDF (exit 8), even for P=2 or P=3.
    - visible PAdES signature, only if the user asks for it: add `--rect x1,y1,x2,y2`
      (PDF points, origin bottom-left, A4 = 595×842) and optional `--page N` (default 1).
      The look matches the Aruba Sign app: optional logo, then holder name, local date

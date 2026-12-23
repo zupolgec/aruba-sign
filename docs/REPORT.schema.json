@@ -16,6 +16,14 @@
     "timestamp_mode": {
       "type": "string"
     },
+    "doc_mdp": {
+      "type": "integer",
+      "enum": [
+        1,
+        2,
+        3
+      ]
+    },
     "schema_version": {
       "const": 1
     },
@@ -90,6 +98,14 @@
         },
         "cades_attributes": {
           "type": "boolean"
+        },
+        "doc_mdp": {
+          "type": "integer",
+          "enum": [
+            1,
+            2,
+            3
+          ]
         }
       },
       "required": [
