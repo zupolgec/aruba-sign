@@ -3,6 +3,29 @@
 Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
 [SemVer](https://semver.org/lang/it/). Il tag git `vX.Y.Z` è la fonte della versione.
 
+## [0.5.0] - 2026-12-23
+
+### Modificato
+- Firma e cofirma CAdES (`.p7m`, `sign` e `cosign --format cades`): la CLI Go non
+  invia più il documento originale né la busta `.p7m` ai server Aruba. Calcola
+  localmente l'impronta SHA-256, invoca `pkcs7signhash` (`excludeSigningTime=false`),
+  valida gli attributi CAdES (`contentType`, `messageDigest`, `signingCertificateV2`,
+  `signingTime`) e assembla la busta `.p7m` in DER canonico in locale (preservando
+  marche, catene e revoche restituite dal servizio); `pkcs7signV2` e `addpkcs7sign`
+  non vengono più usati dalla CLI. Verificato con PKI sintetiche e OpenSSL (la prova
+  live dedicata su ARSS con `excludeSigningTime=false` è tracciata in `docs/STATUS.md`).
+- Preflight CAdES su `cosign` (e `countersign` per collisioni certificato): rifiuta
+  prima di acquisire OTP buste con attributi LTA/archive timestamp (codice 8),
+  collisioni issuer/seriale o margine insufficiente sul budget di oggetti ASN.1
+  (codice 5).
+- Un errore di assemblaggio o verifica locale dopo l'emissione remota CAdES produce
+  `outcome: unknown`, `error_kind: issued_not_saved` e uscita 4, conservando il CMS
+  ricevuto con `--keep-unverified`. Qualunque errore `issued_not_saved` arresta il
+  batch anche con `--continue-on-error` (i file restanti risultano `not_attempted`).
+- `document_transfer: hash_only` è ora supportato e predefinito per i nuovi profili
+  (i profili esistenti con `full` restano compatibili); `capabilities` e `doctor`
+  riportano `hash_only` / `hash-only-sign`.
+
 ## [0.4.0] - 2026-12-23
 
 ### Aggiunto

@@ -2,6 +2,8 @@
 
 CLI per la firma remota Aruba (CAdES `.p7m` e PAdES), le marche temporali e la
 verifica locale di firme, controfirme e marche, senza Java né l'app Aruba Sign.
+I documenti restano sempre sul dispositivo: ad Aruba viene inviata soltanto
+l'impronta SHA-256 da firmare (per CAdES, PAdES, cosign e controfirma).
 Pensata per persone e agenti: `--json` su ogni comando, codici di uscita
 documentati, nessuna richiesta interattiva con `--no-input`, segreti solo nel vault
 (1Password o portachiavi del sistema).

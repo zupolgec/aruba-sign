@@ -102,8 +102,19 @@ func cryptoCMS(data []byte) (*pkcs7.PKCS7, error) {
 }
 
 func normaliseBER(b []byte, start, depth int) ([]byte, int, error) {
-	budget := 100_000
+	budget := maxBERObjects
 	return normaliseBERNode(b, start, depth, &budget)
+}
+
+const maxBERObjects = 100_000
+
+func berObjectCount(b []byte) (int, error) {
+	budget := maxBERObjects
+	_, end, e := normaliseBERNode(b, 0, 0, &budget)
+	if e != nil || end != len(b) {
+		return 0, fail(5, "cms", "contenitore CMS non valido")
+	}
+	return maxBERObjects - budget, nil
 }
 func normaliseBERNode(b []byte, start, depth int, budget *int) ([]byte, int, error) {
 	*budget = *budget - 1
@@ -288,12 +299,50 @@ func contentBytes(sd cmsSigned) ([]byte, error) {
 	return b, nil
 }
 func signerCert(si cmsSigner, certs []*x509.Certificate) *x509.Certificate {
+	var matches []*x509.Certificate
+	seen := map[string]bool{}
 	for _, c := range certs {
 		if c.SerialNumber.Cmp(si.Issuer.Serial) == 0 && bytes.Equal(c.RawIssuer, si.Issuer.Issuer.FullBytes) {
-			return c
+			if !seen[string(c.Raw)] {
+				seen[string(c.Raw)] = true
+				matches = append(matches, c)
+			}
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	if len(matches) == 0 {
+		return nil
+	}
+	// Disambiguate colliding issuer+serial certificates using the signed
+	// certificate binding (signingCertificateV2 / signingCertificate).
+	if bindingPresent(si) {
+		var bound []*x509.Certificate
+		for _, c := range matches {
+			if validateBinding(si, c) == nil {
+				bound = append(bound, c)
+			}
+		}
+		if len(bound) == 1 {
+			return bound[0]
 		}
 	}
 	return nil
+}
+
+// hasIssuerSerialCollision reports whether certs contains two distinct
+// certificates sharing the same (RawIssuer, SerialNumber).
+func hasIssuerSerialCollision(certs []*x509.Certificate) bool {
+	seen := map[string][]byte{}
+	for _, c := range certs {
+		key := string(c.RawIssuer) + "|" + c.SerialNumber.String()
+		if prev, ok := seen[key]; ok && !bytes.Equal(prev, c.Raw) {
+			return true
+		}
+		seen[key] = c.Raw
+	}
+	return false
 }
 func signatureID(si cmsSigner, cert *x509.Certificate, parent string) string {
 	h := sha256.New()
@@ -458,6 +507,90 @@ func signingCertAttribute(cert *x509.Certificate) (cmsAttribute, error) {
 	h := sha256.Sum256(cert.Raw)
 	return attr(oidSigningCertV2, signingCertV2{Certs: []essCert{{Hash: h[:]}}})
 }
+
+func validateESSIssuerSerial(raw asn1.RawValue, cert *x509.Certificate) error {
+	if len(raw.FullBytes) == 0 {
+		return nil
+	}
+	// RFC 5035 §4: IssuerSerial ::= SEQUENCE { issuer GeneralNames, serialNumber CertificateSerialNumber }
+	// Use derSequence so extra trailing fields cannot slip past encoding/asn1.
+	fields, ok := derSequence(raw.FullBytes)
+	if !ok || len(fields) != 2 {
+		return fail(5, "binding", "campo issuerSerial non valido")
+	}
+	names, ok := derSequence(fields[0].FullBytes)
+	if !ok || len(names) != 1 {
+		return fail(5, "binding", "campo issuer in issuerSerial deve contenere esclusivamente il directoryName dell'emittente")
+	}
+	gn := names[0]
+	if gn.Class != asn1.ClassContextSpecific || gn.Tag != 4 || !gn.IsCompound {
+		return fail(5, "binding", "campo issuer in issuerSerial deve essere un directoryName")
+	}
+	// Validate the enclosed X.501 Name structurally (RFC 5280 §4.1.2.4) even
+	// when cert == nil (e.g. additional ESSCertIDv2 references beyond signer).
+	if !validateX501Name(gn.Bytes) {
+		return fail(5, "binding", "directoryName in issuerSerial non valido")
+	}
+	if fields[1].Class != asn1.ClassUniversal || fields[1].Tag != asn1.TagInteger || fields[1].IsCompound {
+		return fail(5, "binding", "seriale in issuerSerial non valido")
+	}
+	var serial *big.Int
+	if rest, e := asn1.Unmarshal(fields[1].FullBytes, &serial); e != nil || len(rest) != 0 || serial == nil {
+		return fail(5, "binding", "seriale in issuerSerial non valido")
+	}
+	if cert == nil {
+		return nil
+	}
+	if serial.Cmp(cert.SerialNumber) != 0 {
+		return fail(5, "binding", "seriale in issuerSerial non corrispondente al certificato")
+	}
+	if !bytes.Equal(gn.Bytes, cert.RawIssuer) {
+		return fail(5, "binding", "issuer in issuerSerial non corrispondente al certificato")
+	}
+	return nil
+}
+
+// validateX501Name checks RFC 5280 §4.1.2.4: Name is a non-empty RDNSequence
+// where each RelativeDistinguishedName is a non-empty SET OF
+// AttributeTypeAndValue, and each AttributeTypeAndValue is a SEQUENCE of
+// exactly two elements: { type OBJECT IDENTIFIER, value ANY }.
+func validateX501Name(b []byte) bool {
+	rdns, ok := derSequence(b)
+	if !ok || len(rdns) == 0 {
+		return false
+	}
+	for _, rdn := range rdns {
+		if rdn.Class != asn1.ClassUniversal || rdn.Tag != asn1.TagSet || !rdn.IsCompound || len(rdn.Bytes) == 0 {
+			return false
+		}
+		count := 0
+		for rest := rdn.Bytes; len(rest) > 0; {
+			var atv asn1.RawValue
+			var e error
+			rest, e = asn1.Unmarshal(rest, &atv)
+			if e != nil {
+				return false
+			}
+			count++
+			parts, ok := derSequence(atv.FullBytes)
+			if !ok || len(parts) != 2 {
+				return false
+			}
+			if parts[0].Class != asn1.ClassUniversal || parts[0].Tag != asn1.TagOID || parts[0].IsCompound {
+				return false
+			}
+			var oid asn1.ObjectIdentifier
+			if r, e := asn1.Unmarshal(parts[0].FullBytes, &oid); e != nil || len(r) != 0 {
+				return false
+			}
+		}
+		if count == 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func validateBinding(si cmsSigner, cert *x509.Certificate) error {
 	for _, a := range si.Signed {
 		if a.Type.Equal(oidSigningCert) {
@@ -473,6 +606,9 @@ func validateBinding(si cmsSigner, cert *x509.Certificate) error {
 			h := sha1.Sum(cert.Raw)
 			if !bytes.Equal(h[:], binding.Certs[0].Hash) {
 				return fail(5, "binding", "certificato non corrispondente a signingCertificate")
+			}
+			if e := validateESSIssuerSerial(binding.Certs[0].Issuer, cert); e != nil {
+				return e
 			}
 		}
 		if a.Type.Equal(oidSigningCertV2) {
@@ -493,6 +629,9 @@ func validateBinding(si cmsSigner, cert *x509.Certificate) error {
 			h.Write(cert.Raw)
 			if !bytes.Equal(h.Sum(nil), ref.Hash) {
 				return fail(5, "binding", "certificato non corrispondente a signingCertificateV2")
+			}
+			if e := validateESSIssuerSerial(ref.Issuer, cert); e != nil {
+				return e
 			}
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"encoding/xml"
 	"fmt"
 	"image"
 	"image/color"
@@ -35,23 +36,138 @@ import (
 )
 
 // detachedCMS answers pkcs7signhash like ARSS: a detached CAdES SignedData
-// over an externally computed SHA-256 digest, without signing-time, with the
-// signature timestamp when a mark is requested.
+// over an externally computed SHA-256 digest, without signing-time (PAdES),
+// with the signature timestamp when a mark is requested.
 func detachedCMS(t *testing.T, digest []byte, p testPKI, mark TokenMaker) []byte {
+	return detachedCMSOpts(t, digest, p, mark, false, nil)
+}
+
+// detachedCMSOpts builds a detached CAdES SignedData over digest, optionally
+// including signing-time (true for CAdES, false for PAdES) and extra chain certs.
+func detachedCMSOpts(t *testing.T, digest []byte, p testPKI, mark TokenMaker, includeSigningTime bool, extraCerts []*x509.Certificate) []byte {
+	return detachedCMSCustom(t, digest, p, mark, includeSigningTime, extraCerts, nil, "")
+}
+
+// detachedCMSCustom builds a detached SignedData over digest, supporting
+// extra certificates, CRL/OCSP revocation choices and specific validly-signed
+// defect variants for tests.
+func detachedCMSCustom(t *testing.T, digest []byte, p testPKI, mark TokenMaker, includeSigningTime bool, extraCerts []*x509.Certificate, extraCRLs [][]byte, defect string) []byte {
 	t.Helper()
-	si := cmsSigner{Version: 1, Issuer: issuerSerial{asn1.RawValue{FullBytes: p.Cert.RawIssuer}, p.Cert.SerialNumber}, Digest: pkix.AlgorithmIdentifier{Algorithm: pkcs7.OIDDigestAlgorithmSHA256}, Algorithm: pkix.AlgorithmIdentifier{Algorithm: pkcs7.OIDEncryptionAlgorithmRSASHA256}}
+	digestOID := pkcs7.OIDDigestAlgorithmSHA256
+	sigOID := pkcs7.OIDEncryptionAlgorithmRSASHA256
+	hashAlg := crypto.SHA256
+	if defect == "wrong_digest_alg" {
+		digestOID = pkcs7.OIDDigestAlgorithmSHA384
+		sigOID = pkcs7.OIDEncryptionAlgorithmRSASHA384
+		hashAlg = crypto.SHA384
+	}
+	si := cmsSigner{Version: 1, Issuer: issuerSerial{asn1.RawValue{FullBytes: p.Cert.RawIssuer}, p.Cert.SerialNumber}, Digest: pkix.AlgorithmIdentifier{Algorithm: digestOID}, Algorithm: pkix.AlgorithmIdentifier{Algorithm: sigOID}}
+	if defect == "bad_signer_version" {
+		si.Version = 3
+	}
 	ct, _ := attr(pkcs7.OIDAttributeContentType, pkcs7.OIDData)
 	md, _ := attr(pkcs7.OIDAttributeMessageDigest, digest)
-	binding, _ := signingCertAttribute(p.Cert)
-	si.Signed = []cmsAttribute{ct, md, binding}
+	si.Signed = []cmsAttribute{ct, md}
+	switch defect {
+	case "bad_issuer_serial":
+		h := sha256.Sum256(p.Cert.Raw)
+		badIS, _ := asn1.Marshal(42)
+		binding, _ := attr(oidSigningCertV2, signingCertV2{Certs: []essCert{{Hash: h[:], Issuer: asn1.RawValue{FullBytes: badIS}}}})
+		si.Signed = append(si.Signed, binding)
+	case "issuer_serial_extra_gn":
+		h := sha256.Sum256(p.Cert.Raw)
+		dirName, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 4, IsCompound: true, Bytes: p.Cert.RawIssuer})
+		extraDNS, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2, Bytes: []byte("extra.example")})
+		gns, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: append(dirName, extraDNS...)})
+		ser, _ := asn1.Marshal(p.Cert.SerialNumber)
+		isSeq, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: append(gns, ser...)})
+		binding, _ := attr(oidSigningCertV2, signingCertV2{Certs: []essCert{{Hash: h[:], Issuer: asn1.RawValue{FullBytes: isSeq}}}})
+		si.Signed = append(si.Signed, binding)
+	case "issuer_serial_trailing_field":
+		h := sha256.Sum256(p.Cert.Raw)
+		dirName, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 4, IsCompound: true, Bytes: p.Cert.RawIssuer})
+		gns, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: dirName})
+		ser, _ := asn1.Marshal(p.Cert.SerialNumber)
+		trailing, _ := asn1.Marshal(99)
+		body := append(append(gns, ser...), trailing...)
+		isSeq, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: body})
+		binding, _ := attr(oidSigningCertV2, signingCertV2{Certs: []essCert{{Hash: h[:], Issuer: asn1.RawValue{FullBytes: isSeq}}}})
+		si.Signed = append(si.Signed, binding)
+	case "issuer_serial_empty_dirname_second_ref":
+		h1 := sha256.Sum256(p.Cert.Raw)
+		h2 := sha256.Sum256(p.Root.Raw)
+		emptyDirName, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 4, IsCompound: true, Bytes: nil})
+		gns, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: emptyDirName})
+		ser, _ := asn1.Marshal(p.Root.SerialNumber)
+		isSeq, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: append(gns, ser...)})
+		binding, _ := attr(oidSigningCertV2, signingCertV2{Certs: []essCert{{Hash: h1[:]}, {Hash: h2[:], Issuer: asn1.RawValue{FullBytes: isSeq}}}})
+		si.Signed = append(si.Signed, binding)
+	case "issuer_serial_empty_rdn_second_ref":
+		h1 := sha256.Sum256(p.Cert.Raw)
+		h2 := sha256.Sum256(p.Root.Raw)
+		emptyRDN := []byte{0x30, 0x02, 0x31, 0x00}
+		dirName, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 4, IsCompound: true, Bytes: emptyRDN})
+		gns, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: dirName})
+		ser, _ := asn1.Marshal(p.Root.SerialNumber)
+		isSeq, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: append(gns, ser...)})
+		binding, _ := attr(oidSigningCertV2, signingCertV2{Certs: []essCert{{Hash: h1[:]}, {Hash: h2[:], Issuer: asn1.RawValue{FullBytes: isSeq}}}})
+		si.Signed = append(si.Signed, binding)
+	case "issuer_serial_atv_extra_field_second_ref":
+		h1 := sha256.Sum256(p.Cert.Raw)
+		h2 := sha256.Sum256(p.Root.Raw)
+		oidCN, _ := asn1.Marshal(asn1.ObjectIdentifier{2, 5, 4, 3})
+		valCN, _ := asn1.Marshal("X")
+		atvBody := append(append(oidCN, valCN...), asn1.NullBytes...)
+		atv, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: atvBody})
+		rdn, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSet, IsCompound: true, Bytes: atv})
+		name, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: rdn})
+		dirName, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 4, IsCompound: true, Bytes: name})
+		gns, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: dirName})
+		ser, _ := asn1.Marshal(p.Root.SerialNumber)
+		isSeq, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: append(gns, ser...)})
+		binding, _ := attr(oidSigningCertV2, signingCertV2{Certs: []essCert{{Hash: h1[:]}, {Hash: h2[:], Issuer: asn1.RawValue{FullBytes: isSeq}}}})
+		si.Signed = append(si.Signed, binding)
+	case "no_binding":
+		// omit signingCertificateV2
+	default:
+		binding, _ := signingCertAttribute(p.Cert)
+		si.Signed = append(si.Signed, binding)
+	}
+	switch defect {
+	case "bad_signing_time":
+		st, _ := attr(pkcs7.OIDAttributeSigningTime, "not-a-time")
+		si.Signed = append(si.Signed, st)
+	case "generalized_signing_time":
+		gt, _ := asn1.MarshalWithParams(time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC), "generalized")
+		si.Signed = append(si.Signed, rawAttr(pkcs7.OIDAttributeSigningTime, gt))
+	case "utctime_no_seconds":
+		raw, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagUTCTime, Bytes: []byte("2612231200Z")})
+		si.Signed = append(si.Signed, rawAttr(pkcs7.OIDAttributeSigningTime, raw))
+	case "utctime_with_offset":
+		raw, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagUTCTime, Bytes: []byte("261223130000+0100")})
+		si.Signed = append(si.Signed, rawAttr(pkcs7.OIDAttributeSigningTime, raw))
+	case "generalized_fractional":
+		raw, _ := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagGeneralizedTime, Bytes: []byte("20501223120000.5Z")})
+		si.Signed = append(si.Signed, rawAttr(pkcs7.OIDAttributeSigningTime, raw))
+	case "multi_signing_time":
+		t1, _ := asn1.Marshal(time.Now().UTC().Add(-time.Second))
+		t2, _ := asn1.Marshal(time.Now().UTC())
+		si.Signed = append(si.Signed, rawAttr(pkcs7.OIDAttributeSigningTime, append(t1, t2...)))
+	default:
+		if includeSigningTime {
+			st, _ := attr(pkcs7.OIDAttributeSigningTime, time.Now().UTC())
+			si.Signed = append(si.Signed, st)
+		}
+	}
 	sort.Slice(si.Signed, func(i, j int) bool {
 		a, _ := asn1.Marshal(si.Signed[i])
 		b, _ := asn1.Marshal(si.Signed[j])
 		return bytes.Compare(a, b) < 0
 	})
-	h := sha256.Sum256(mustASNSet(si.Signed))
+	h := hashAlg.New()
+	h.Write(mustASNSet(si.Signed))
 	var e error
-	if si.Signature, e = rsa.SignPKCS1v15(rand.Reader, p.Key, crypto.SHA256, h[:]); e != nil {
+	if si.Signature, e = rsa.SignPKCS1v15(rand.Reader, p.Key, hashAlg, h.Sum(nil)); e != nil {
 		t.Fatal(e)
 	}
 	if mark != nil {
@@ -61,8 +177,21 @@ func detachedCMS(t *testing.T, digest []byte, p testPKI, mark TokenMaker) []byte
 		}
 		si.Unsigned = []cmsAttribute{rawAttr(oidTimestamp, token)}
 	}
-	sd := cmsSigned{Version: 1, Digests: []pkix.AlgorithmIdentifier{{Algorithm: pkcs7.OIDDigestAlgorithmSHA256}}, Content: cmsContent{Type: pkcs7.OIDData}, Signers: []cmsSigner{si}}
+	sd := cmsSigned{Version: 1, Digests: []pkix.AlgorithmIdentifier{{Algorithm: digestOID}}, Content: cmsContent{Type: pkcs7.OIDData}, Signers: []cmsSigner{si}}
 	appendCertificate(&sd, p.Cert)
+	for _, c := range extraCerts {
+		appendCertificate(&sd, c)
+	}
+	if len(extraCRLs) > 0 {
+		var joined []byte
+		for _, item := range extraCRLs {
+			joined = append(joined, item...)
+		}
+		sd.CRLs = asn1.RawValue{Class: 2, Tag: 1, IsCompound: true, Bytes: joined}
+		if v, e := cmsSignedDataVersion(sd); e == nil {
+			sd.Version = v
+		}
+	}
 	out, e := encodeCMS(sd)
 	if e != nil {
 		t.Fatal(e)
@@ -227,6 +356,36 @@ func TestLocalInvisiblePAdES(t *testing.T) {
 	r, out := signedOutput(t, dir, "input.signed.pdf")
 	if f.calls["pkcs7signhash"] != 1 {
 		t.Fatal(f.calls)
+	}
+	// PAdES must send excludeSigningTime=true and omit CMS signingTime (/M is in the PDF).
+	sawPAdESReq := false
+	for _, raw := range f.requests {
+		var env Element
+		if xml.Unmarshal(raw, &env) != nil {
+			t.Fatal("invalid SOAP XML")
+		}
+		for _, op := range env.find("pkcs7signhash") {
+			sawPAdESReq = true
+			if op.value("excludeSigningTime") != "true" {
+				t.Fatalf("PAdES must set excludeSigningTime=true, got %q", op.value("excludeSigningTime"))
+			}
+		}
+	}
+	if !sawPAdESReq {
+		t.Fatal("missing pkcs7signhash request")
+	}
+	envs, e := pdfEnvelopes(out)
+	if e != nil || len(envs) != 1 {
+		t.Fatal(e, len(envs))
+	}
+	sd, e := parseCMS(envs[0].CMS)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, a := range sd.Signers[0].Signed {
+		if a.Type.Equal(pkcs7.OIDAttributeSigningTime) {
+			t.Fatal("PAdES CMS must not carry signingTime")
+		}
 	}
 	w := widgetOn(t, r, 1)
 	if rect := w.Key("Rect"); rect.Index(2).Float64() != 0 || rect.Index(3).Float64() != 0 {

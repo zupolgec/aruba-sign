@@ -59,7 +59,8 @@
             "enum": [
               "full",
               "hash_only"
-            ]
+            ],
+            "description": "hash_only è il default; full è accettato per compatibilità con profili esistenti (la CLI invia sempre solo impronte SHA-256)"
           },
           "key": {
             "type": "string"

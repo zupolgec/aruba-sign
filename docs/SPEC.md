@@ -18,8 +18,8 @@ esplorare e confrontare le risposte, non un secondo prodotto da mantenere.
 | Approccio | Vantaggi osservati | Limiti | Decisione |
 |---|---|---|---|
 | Python + SOAP ARSS | CAdES provato; nessun pacchetto esterno nel client; semplice | Un file per invocazione nel prototipo; upload completo; verifica attuale limitata | Base del protocollo e riferimento per test |
-| Go + SOAP ARSS | Distribuzione come eseguibile; API per assemblaggio remoto; integrazione con vault e TOTP | CAdES/PAdES/batch/cosign provati; validazione AdES completa ancora da completare | Percorso principale |
-| Go + firma remota di hash | Documenti elaborati localmente, utile per privacy e controfirme | CMS/PDF/TSA devono essere gestiti localmente; più complesso | Backend aggiuntivo quando necessario, mai fallback implicito |
+| Go + SOAP ARSS | Distribuzione come eseguibile; integrazione con vault e TOTP; firma di sola impronta per CAdES, PAdES e controfirma | Validazione AdES qualificata ancora da completare | Percorso principale |
+| Go + firma remota di hash | Documenti elaborati localmente: CAdES (`pkcs7signhash`), PAdES (`pkcs7signhash`) e controfirma (`signhash`) | CMS/PDF gestiti localmente | Percorso unico implementato per tutte le firme |
 
 La scelta Go riguarda manutenzione e distribuzione, non una presunta maggiore
 validità crittografica. SOAP/XML non impone Java. La distribuzione non include
@@ -38,9 +38,9 @@ documentare la lacuna e rivalutare un motore Python esplicito prima della releas
 | Funzione | Evidenza | Stato |
 |---|---|---|
 | Login e certificato | `doctor`, profilo 1Password personale | Provato live |
-| CAdES batch | Tre file sintetici, una sessione; OpenSSL e contenuto identico | Provato live |
+| CAdES batch | Busta `.p7m` assemblata in locale, solo impronta SHA-256 via `pkcs7signhash` (`excludeSigningTime=false`); OpenSSL `cms -verify` e `ts -verify` | Test automatici (prova live precedente era su `pkcs7signV2`) |
 | PAdES e marca | PDF assemblato in locale, solo l'impronta firmata da ARSS; ByteRange, qpdf, poppler e OpenSSL | Provato live (23/11/2026) |
-| Cosign CAdES/PAdES | Due firmatari e conservazione firme/marche | Provato live |
+| Cosign CAdES/PAdES | Due firmatari e conservazione firme/marche; CAdES assemblato in locale via `pkcs7signhash` | PAdES live; CAdES hash-only in test automatici |
 | Controfirma selettiva | Due firme, controfirmata solo la prima; `signhash` + CMS locale | Provato live |
 | TSR/TSD/DocTimeStamp | TSA RFC 3161 pubblica di test; documento semplice e p7m | Provato live; non prova qualificazione TSA |
 | Timestamp CAdES selettivo | Target di primo livello e controfirma, PKI sintetica | Test automatici; prova live nel registro stato |
@@ -223,9 +223,12 @@ terminale e rilasciando il lock del profilo. Se il comando termina con successo
 nonostante il segnale esce 0, perché un codice di errore inviterebbe a ripetere una
 firma già fatta. In un batch, un file la cui risposta Aruba o TSA si è persa, non è
 leggibile o è un 2xx diverso da 200 dopo l'invio ha `outcome: unknown` e l'uscita è 4
-anche se altri file sono riusciti; lo stesso vale (`error_kind: issued_not_saved`) se
-il servizio ha emesso il risultato ma non è stato possibile salvarlo, o se una
-controfirma è stata scartata perché la marca richiesta non è arrivata. Solo un rifiuto
+anche se altri file sono riusciti; lo stesso vale (`error_kind: issued_not_saved`) se il servizio ha emesso il risultato
+ma non è stato possibile salvarlo, se una busta CAdES non supera l'assemblaggio o i
+controlli locali dopo l'emissione (anche per marca richiesta mancante; `--keep-unverified`
+conserva comunque il CMS grezzo o assemblato), oppure se una controfirma è stata
+scartata perché la marca richiesta non è arrivata. Un errore `issued_not_saved` ferma
+il batch anche con `--continue-on-error` per non emettere ulteriori firme inutilizzabili. Solo un rifiuto
 RFC 3161 ben formato (stato 2, senza token) è un fallimento normale. La directory di
 destinazione si prova prima di firmare (scrittura e hard link); se non si riesce a scrivere il report su stdout dopo un invio l'uscita è 4.
 La policy `integrity` può uscire 0 con trust non verificato, ma il report deve dire
@@ -328,12 +331,14 @@ Interfacce separate: `CredentialProvider`, `OTPProvider`, `RemoteSigner`, `Times
 `DocumentEngine`, `Verifier`. Il coordinatore batch decide autenticazione e policy;
 il modulo documenti non deve sapere come il vault conserva i segreti.
 
-ARSS SOAP iniziale: endpoint HTTPS verificato; `listCert`, `pkcs7signV2`,
-`pkcs7signhash` (PAdES: il PDF è scritto in locale, ARSS firma solo l'impronta),
-`signhash`, `addpkcs7sign`, metodi `_multiple`, `opensession`/`closesession`,
-`tsr`/`tsd`, `updateSignature`. Mappatura basata sullo snapshot del WSDL, non su nomi
-inventati. Il namespace è `http://arubasignservice.arubapec.it/`; HTTP nel namespace
-XML non indica un trasporto non cifrato.
+ARSS SOAP: endpoint HTTPS verificato; `listCert`, `pkcs7signhash` (CAdES e PAdES:
+la busta `.p7m` e il PDF sono assemblati in locale, ARSS firma solo l'impronta
+SHA-256 con `excludeSigningTime=false` per CAdES e `excludeSigningTime=true` per
+PAdES), `signhash` (controfirma), `opensession`/`closesession`. `pkcs7signV2`,
+`addpkcs7sign` e `pdfsignatureV2` non sono più usati dal client. Mappatura basata
+sullo snapshot del WSDL, non su nomi inventati. Il namespace è
+`http://arubasignservice.arubapec.it/`; HTTP nel namespace XML non indica un
+trasporto non cifrato.
 
 Non confondere questo contratto con il gateway usato dall'app: `certlistop`,
 `create_session`, `close_session`, proxy TSA e autenticazione estesa sono un'altra
@@ -341,11 +346,11 @@ famiglia di messaggi. L'estensione `.webresources` non prova né REST né SOAP:
 ogni adapter deve dichiarare e testare il wire format effettivo. L'errore HTTP 500
 osservato con una chiamata non implica che il gateway sia inutilizzabile.
 
-Per ARSS vengono inviati i documenti completi. Per il backend hash il documento
-rimane locale: si invia l'impronta dei dati da firmare richiesti dal formato, che
-può essere diversa dall'hash del file originale (es. signed attributes CMS/PDF).
-Il profilo deve dichiarare `document_transfer=full|hash_only`; un backend che non
-soddisfa il vincolo deve rifiutare, senza cambiare modalità silenziosamente.
+Il documento rimane sempre locale per tutte le operazioni di firma e marcatura:
+ad ARSS viene inviata solo l'impronta SHA-256 (32 byte) dei dati da firmare
+(contenuto originale per CAdES, ByteRange per PAdES, attributi CMS firmati per
+controfirma). Il profilo dichiara `document_transfer=hash_only` (i profili
+esistenti con `full` restano accettati perché `hash_only` è un vincolo più forte).
 
 Capacità dichiarate per backend **e account**: `unknown`, `observed`, `tested`,
 `unsupported`, con data e prova. WSDL presente != entitlement dell'account.
@@ -421,10 +426,8 @@ checksum e attestazione (vedi STATUS, "Per la distribuzione"). Gli eseguibili no
 sono firmati Developer ID né Authenticode; SBOM standard e validazione reale su
 tutte le piattaforme restano miglioramenti aperti, insieme ai limiti di STATUS.
 
-Migliorie previste: `doctor` su orologio/TOTP, vault, endpoint e scadenza certificato;
-report JSON con schema stabile per agenti; manifest con hash per resume; anteprima
-del piano di firma; profili multi-identità e TSA; controlli di rinnovo certificato;
-modalità `hash_only`; estensione LT/LTA con evidenze di revoca e rinnovo marche.
+Migliorie previste: controlli di rinnovo certificato, validazione qualificata e
+estensione LT/LTA con evidenze di revoca e rinnovo marche.
 Un server MCP non è necessario per la prima versione: la CLI basta all'agente.
 
 Il prodotto non deve includere firme demo personali, componenti proprietari o seed.

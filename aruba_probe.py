@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Aruba signing experiment. Secrets stay in this process, never in diagnostics."""
+"""Historical Aruba SOAP prototype (NOT the Go CLI).
+
+WARNING: This archived prototype calls pkcs7signV2 and uploads the FULL document
+to Aruba. For normal use and hash-only signing (where documents never leave the
+device), use the Go CLI `aruba-sign` instead. Secrets stay in this process, never
+in diagnostics.
+"""
 import argparse
 import base64
 import json

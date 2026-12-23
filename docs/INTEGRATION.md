@@ -40,11 +40,13 @@ accodate dal backend alla finestra successiva.
 ### Documenti cifrati
 
 L'azienda cifra il documento; la chiave arriva al titolare fuori banda (QR) e il
-nostro server conserva solo il testo cifrato. Limite: `sign`/`cosign` inviano ad
-ARSS il documento completo, quindi al momento della firma il server deve averlo in
-chiaro. L'app manda la chiave insieme all'approvazione; il server decifra solo in
-memoria, firma e cifra il risultato. Aruba riceve comunque il documento in chiaro.
-Per evitare anche questo servirebbe una firma su hash (non implementata).
+nostro server conserva solo il testo cifrato. Sia CAdES (`sign`/`cosign`) sia PAdES
+inviano ad ARSS soltanto l'impronta SHA-256 (`pkcs7signhash`, modalità
+`hash_only`): Aruba non riceve mai il documento in chiaro. Per assemblare localmente
+la busta `.p7m` o la revisione PDF, il server ha comunque bisogno dei byte in chiaro
+in memoria (decifrati con la chiave inviata dall'app insieme all'approvazione, poi
+subito ricifrati); per non esporre il testo in chiaro nemmeno al server servirebbe
+spostare l'assemblaggio della busta sul dispositivo del titolare.
 
 ## Variante: seed cifrato nel database
 

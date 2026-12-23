@@ -99,7 +99,7 @@ func TestCredentialsFDWithOTPFD(t *testing.T) {
 			if opUsed() {
 				t.Fatal("1Password CLI invoked although credentials came from a descriptor")
 			}
-			if f.calls["opensession"] != 1 || f.calls["pkcs7signV2"] != 2 {
+			if f.calls["opensession"] != 1 || f.calls["pkcs7signhash"] != 2 || f.calls["pkcs7signV2"] != 0 {
 				t.Fatal(f.calls)
 			}
 			for _, id := range *sent {
@@ -135,7 +135,7 @@ func TestCredentialsFDCountersignAndCosign(t *testing.T) {
 	if e := executeOperation(c, "cosign", "--credentials-fd", strconv.Itoa(secretFD(t, fdCredentials)), "--otp-fd", strconv.Itoa(secretFD(t, "654321")), path); e != nil {
 		t.Fatal(safeError(e))
 	}
-	if f.calls["signhash"] != 1 || f.calls["addpkcs7sign"] != 1 || opUsed() {
+	if f.calls["signhash"] != 1 || f.calls["pkcs7signhash"] != 1 || f.calls["addpkcs7sign"] != 0 || opUsed() {
 		t.Fatal(f.calls)
 	}
 	for _, id := range *sent {

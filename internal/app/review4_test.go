@@ -89,7 +89,7 @@ func TestOutputFailuresNeverInviteARetry(t *testing.T) {
 	locked := filepath.Join(dir, "locked")
 	os.Mkdir(locked, 0500)
 	c.OutputDir = locked
-	if e := executeOperation(c, "sign", in); ExitCode(e) != 2 || f.calls["pkcs7signV2"] != 0 {
+	if e := executeOperation(c, "sign", in); ExitCode(e) != 2 || f.calls["pkcs7signhash"] != 0 {
 		t.Fatal("unwritable destination not refused before signing:", e, f.calls)
 	}
 

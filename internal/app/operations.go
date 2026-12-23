@@ -19,7 +19,7 @@ import (
 // are no_response, Aruba's are the others.
 func unknownOutcomeWarning(e error) string {
 	if errorKind(e) == "issued_not_saved" {
-		return "il servizio ha già emesso il risultato, che non è stato salvato; non ripetere questo file prima di aver controllato"
+		return "il servizio ha già emesso il risultato, che non è stato pubblicato; non ripetere questo file prima di aver controllato"
 	}
 	if errorKind(e) == "no_response" {
 		return "esito remoto sconosciuto: la TSA potrebbe aver emesso la marca; non ripetere questo file prima di aver controllato"
@@ -231,6 +231,11 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				if format == "cades" && r.Format != "cades" || format == "pades" && r.Format != "pades" {
 					return fail(2, "format", "formato input non corrispondente")
 				}
+				if operation == "cosign" && format == "cades" {
+					if _, e := prepareCosignCAdES(ctx, in.Data); e != nil {
+						return inFile(in.Path, e)
+					}
+				}
 				if operation == "timestamp" && format == "cades" {
 					var checkMarked func([]SignatureReport, bool) bool
 					checkMarked = func(ss []SignatureReport, top bool) bool {
@@ -340,8 +345,8 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 			if e != nil {
 				return e
 			}
-			if p.DocumentTransfer == "hash_only" {
-				return fail(8, "transfer", "profilo hash_only non supportato dal backend documentale ARSS")
+			if p.DocumentTransfer != "" && p.DocumentTransfer != "hash_only" && p.DocumentTransfer != "full" {
+				return fail(2, "config", "valore non valido per document_transfer nel profilo")
 			}
 			if p.Store == "none" && p.TSAURL != "" {
 				return fail(2, "profile", "un profilo TSA pubblico non può eseguire firme personali")
@@ -385,6 +390,17 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 			}
 			if !time.Now().Before(cert.Cert.NotAfter) || time.Now().Before(cert.Cert.NotBefore) {
 				return fail(3, "certificate", "certificato non utilizzabile alla data corrente")
+			}
+			if (operation == "cosign" || operation == "countersign") && format == "cades" {
+				for _, in := range inputs {
+					p, e := cryptoCMS(in.Data)
+					if e != nil {
+						return inFile(in.Path, fail(5, "cms", "certificati CMS non leggibili"))
+					}
+					if e := checkCosignSignerCollision(p.Certificates, cert.Cert); e != nil {
+						return inFile(in.Path, e)
+					}
+				}
 			}
 			if len(inputs) > 1 && sessionMode == "auto" || operation == "countersign" {
 				otp, e = getCode("")
@@ -434,7 +450,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 					if format == "pades" {
 						output, result.Warnings, e = localPAdES(ctx, client, in.Data, creds, cert, otp, session, withAppText(appearances[index], cert.Cert), certifyLevel, c.fetcher())
 					} else {
-						output, e = client.Sign(ctx, in.Data, creds, cert.ID, otp, session, operation == "cosign")
+						output, e = localCAdES(ctx, client, in.Data, creds, cert, otp, session, operation == "cosign")
 					}
 				case "countersign":
 					var mark TokenMaker
@@ -490,6 +506,19 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				if e == nil && format == "pades" && !bytes.HasPrefix(output, in.Data) {
 					e = fail(5, "pdf_preservation", "il servizio ha riscritto il PDF: preservazione byte per byte non dimostrata")
 				}
+				if e == nil && format == "cades" && operation == "cosign" {
+					inSD, ie := parseCMS(in.Data)
+					outSD, oe := parseCMS(output)
+					if ie != nil || oe != nil {
+						e = fail(5, "content", "contenuto restituito non leggibile")
+					} else {
+						want, ie := contentBytes(inSD)
+						got, oe := contentBytes(outSD)
+						if ie != nil || oe != nil || !bytes.Equal(want, got) {
+							e = fail(5, "content", "contenuto restituito differente dall’originale")
+						}
+					}
+				}
 				if e == nil && operation == "cosign" {
 					before, pe := Verify(ctx, in.Data, opts)
 					if pe != nil {
@@ -520,6 +549,9 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				}
 				if e == nil && certifyLevel > 0 && (len(v.Signatures) != 1 || v.Signatures[0].DocMDP != certifyLevel) {
 					e = fail(5, "certify", "il risultato non riporta la certificazione DocMDP richiesta")
+				}
+				if e != nil && format == "cades" && (operation == "sign" || operation == "cosign") {
+					e = issuedNotSaved("firma emessa ma scartata dai controlli locali", e)
 				}
 				if e == nil {
 					result.Verification = &v
@@ -562,7 +594,10 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 				success = true
 			}
 			report.Results = append(report.Results, result)
-			if hadError && !keepGoing {
+			// Stop the batch when an already-issued signature could not be
+			// assembled, verified or saved: that failure is systematic and
+			// continuing would keep issuing unusable signatures.
+			if hadError && (!keepGoing || errorKind(e) == "issued_not_saved") {
 				for _, pending := range inputs[index+1:] {
 					report.Results = append(report.Results, FileResult{Input: pending.Path, InputSHA256: fingerprint(pending.Data), Outcome: "not_attempted"})
 				}
@@ -627,7 +662,7 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 	f.Var(choice(&sessionMode, "auto", "auto|per-file"), "session", "una sessione Aruba per il batch, o una per file")
 	f.StringVar(&manifest, "manifest", "", "nuovo file JSON del risultato batch")
 	f.BoolVar(&dry, "dry-run", false, "pianifica senza leggere credenziali, generare OTP o contattare servizi")
-	f.BoolVar(&keepGoing, "continue-on-error", false, "continua sugli altri file dopo un errore")
+	f.BoolVar(&keepGoing, "continue-on-error", false, "continua sugli altri file dopo un errore (si ferma comunque su issued_not_saved)")
 	f.IntVar(&otpFD, "otp-fd", -1, "OTP da descriptor privato >=3, senza seed")
 	if operation != "timestamp" {
 		f.IntVar(&credentialsFD, "credentials-fd", -1, `username e password da descriptor privato >=3: {"username": ..., "password": ...}`)
@@ -650,37 +685,190 @@ func (c *CLI) operationCommand(operation string) *cobra.Command {
 }
 
 func newSignaturesMarked(ctx context.Context, input []byte, result Verification, opts VerifyOptions, operation string) bool {
-	old := map[string]bool{}
+	added, ok := newlyAddedSignatures(ctx, input, result, opts, operation)
+	if !ok || len(added) == 0 {
+		return false
+	}
+	for _, s := range added {
+		if len(s.Timestamps) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func newlyAddedSignatures(ctx context.Context, input []byte, result Verification, opts VerifyOptions, operation string) ([]SignatureReport, bool) {
+	if operation == "sign" {
+		var all []SignatureReport
+		var collect func([]SignatureReport)
+		collect = func(ss []SignatureReport) {
+			for _, s := range ss {
+				all = append(all, s)
+				collect(s.CounterSignatures)
+			}
+		}
+		collect(result.Signatures)
+		return all, true
+	}
+	before, e := Verify(ctx, input, opts)
+	if e != nil {
+		return nil, false
+	}
+	return matchExistingSignatures(before.Signatures, result.Signatures)
+}
+
+// signatureEqual reports whether two SignatureReports are structurally
+// identical (same ID, same timestamp multiset and exact recursive equality of
+// countersignatures). Because this is an equivalence relation, greedy pairing
+// on CounterSignatures is both exact and fast at any nesting depth.
+func signatureEqual(a, b SignatureReport) bool {
+	if a.ID != b.ID || len(a.Timestamps) != len(b.Timestamps) || len(a.CounterSignatures) != len(b.CounterSignatures) {
+		return false
+	}
+	if !preservesTimestamps(a.Timestamps, b.Timestamps) {
+		return false
+	}
+	used := make([]bool, len(b.CounterSignatures))
+	for _, x := range a.CounterSignatures {
+		found := false
+		for j, y := range b.CounterSignatures {
+			if !used[j] && signatureEqual(x, y) {
+				used[j], found = true, true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// matchExistingSignatures pairs each pre-existing signature (one-to-one) with
+// a preserved entry in after and returns every signature newly added at any
+// nesting level. Identical entries are paired first; any remaining entries are
+// matched in polynomial time via augmenting-path bipartite matching (Kuhn).
+func matchExistingSignatures(before, after []SignatureReport) ([]SignatureReport, bool) {
+	if len(before) > len(after) {
+		return nil, false
+	}
+	matchedB := make([]bool, len(before))
+	usedA := make([]bool, len(after))
+
+	// Phase 1: pair structurally identical entries first so identical
+	// pre-existing signatures never consume a newly modified/timestamped copy.
+	for i, b := range before {
+		for j, a := range after {
+			if !usedA[j] && signatureEqual(b, a) {
+				matchedB[i] = true
+				usedA[j] = true
+				break
+			}
+		}
+	}
+
+	var remB, remA []int
+	for i := range before {
+		if !matchedB[i] {
+			remB = append(remB, i)
+		}
+	}
+	for j := range after {
+		if !usedA[j] {
+			remA = append(remA, j)
+		}
+	}
+
+	var added []SignatureReport
+	if len(remB) > 0 {
+		if len(remB) > len(remA) {
+			return nil, false
+		}
+		type edge struct {
+			aIdx       int
+			rank       int
+			childAdded []SignatureReport
+		}
+		adj := make([][]edge, len(remB))
+		for bi, origB := range remB {
+			b := before[origB]
+			for ai, origA := range remA {
+				a := after[origA]
+				if a.ID != b.ID || !preservesTimestamps(b.Timestamps, a.Timestamps) {
+					continue
+				}
+				childAdded, ok := matchExistingSignatures(b.CounterSignatures, a.CounterSignatures)
+				if !ok {
+					continue
+				}
+				rank := 0
+				if len(a.Timestamps) != len(b.Timestamps) {
+					rank += 2
+				}
+				if len(a.CounterSignatures) != len(b.CounterSignatures) {
+					rank += 1
+				}
+				adj[bi] = append(adj[bi], edge{aIdx: ai, rank: rank, childAdded: childAdded})
+			}
+			// Prefer exact timestamp/countersignature counts when augmenting.
+			for p := 0; p < len(adj[bi]); p++ {
+				for q := p + 1; q < len(adj[bi]); q++ {
+					if adj[bi][q].rank < adj[bi][p].rank {
+						adj[bi][p], adj[bi][q] = adj[bi][q], adj[bi][p]
+					}
+				}
+			}
+		}
+		matchA := make([]int, len(remA))
+		for i := range matchA {
+			matchA[i] = -1
+		}
+		var augment func(u int, visited []bool) bool
+		augment = func(u int, visited []bool) bool {
+			for _, e := range adj[u] {
+				if visited[e.aIdx] {
+					continue
+				}
+				visited[e.aIdx] = true
+				if matchA[e.aIdx] == -1 || augment(matchA[e.aIdx], visited) {
+					matchA[e.aIdx] = u
+					return true
+				}
+			}
+			return false
+		}
+		for u := range remB {
+			if !augment(u, make([]bool, len(remA))) {
+				return nil, false
+			}
+		}
+		for ai, bi := range matchA {
+			if bi < 0 {
+				continue
+			}
+			usedA[remA[ai]] = true
+			for _, e := range adj[bi] {
+				if e.aIdx == ai {
+					added = append(added, e.childAdded...)
+					break
+				}
+			}
+		}
+	}
+
 	var collect func([]SignatureReport)
 	collect = func(ss []SignatureReport) {
 		for _, s := range ss {
-			old[s.ID] = true
+			added = append(added, s)
 			collect(s.CounterSignatures)
 		}
 	}
-	if operation != "sign" {
-		r, e := Verify(ctx, input, opts)
-		if e != nil {
-			return false
-		}
-		collect(r.Signatures)
-	}
-	found := false
-	all := true
-	var walk func([]SignatureReport)
-	walk = func(ss []SignatureReport) {
-		for _, s := range ss {
-			if !old[s.ID] {
-				found = true
-				if len(s.Timestamps) == 0 {
-					all = false
-				}
-			}
-			walk(s.CounterSignatures)
+	for i, a := range after {
+		if !usedA[i] {
+			collect([]SignatureReport{a})
 		}
 	}
-	walk(result.Signatures)
-	return found && all
+	return added, true
 }
 func profileLock(config, name string) (func(), error) {
 	path, e := configPath(config)
@@ -707,29 +895,8 @@ func profileLock(config, name string) (func(), error) {
 	return func() { once.Do(func() { os.Remove(lock) }) }, nil
 }
 func preservesSignatures(before, after []SignatureReport) bool {
-	for _, b := range before {
-		found := false
-		for _, a := range after {
-			if a.ID == b.ID {
-				found = preservesSignatures(b.CounterSignatures, a.CounterSignatures)
-				for _, bt := range b.Timestamps {
-					present := false
-					for _, at := range a.Timestamps {
-						if bt.TokenSHA256 != "" && bt.TokenSHA256 == at.TokenSHA256 {
-							present = true
-						}
-					}
-					if !present {
-						found = false
-					}
-				}
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	return true
+	_, ok := matchExistingSignatures(before, after)
+	return ok
 }
 func containsCertificate(ss []SignatureReport, fp string) bool {
 	for _, s := range ss {
@@ -741,54 +908,32 @@ func containsCertificate(ss []SignatureReport, fp string) bool {
 }
 
 func preservesTimestamps(before, after []TimestampReport) bool {
-	for _, old := range before {
-		found := false
-		for _, current := range after {
-			if old.TokenSHA256 != "" && old.TokenSHA256 == current.TokenSHA256 {
-				found = true
-				break
-			}
+	counts := map[string]int{}
+	for _, current := range after {
+		if current.TokenSHA256 != "" {
+			counts[current.TokenSHA256]++
 		}
-		if !found {
+	}
+	for _, old := range before {
+		if old.TokenSHA256 == "" || counts[old.TokenSHA256] == 0 {
 			return false
 		}
+		counts[old.TokenSHA256]--
 	}
 	return true
 }
 
 func newSignaturesUseCertificate(ctx context.Context, input []byte, result Verification, opts VerifyOptions, operation, expected string) bool {
-	old := map[string]bool{}
-	var collect func([]SignatureReport)
-	collect = func(ss []SignatureReport) {
-		for _, s := range ss {
-			old[s.ID] = true
-			collect(s.CounterSignatures)
-		}
+	added, ok := newlyAddedSignatures(ctx, input, result, opts, operation)
+	if !ok || len(added) == 0 {
+		return false
 	}
-	if operation != "sign" {
-		r, e := Verify(ctx, input, opts)
-		if e != nil {
+	for _, s := range added {
+		if s.CertificateSHA256 != expected {
 			return false
 		}
-		collect(r.Signatures)
 	}
-	found := false
-	var walk func([]SignatureReport) bool
-	walk = func(ss []SignatureReport) bool {
-		for _, s := range ss {
-			if !old[s.ID] {
-				found = true
-				if s.CertificateSHA256 != expected {
-					return false
-				}
-			}
-			if !walk(s.CounterSignatures) {
-				return false
-			}
-		}
-		return true
-	}
-	return walk(result.Signatures) && found
+	return true
 }
 
 // inFile names the file in a per-file check error of a batch.
@@ -828,7 +973,7 @@ func localPAdES(ctx context.Context, client *SOAPClient, data []byte, creds Cred
 	if e != nil {
 		return nil, nil, e
 	}
-	cms, e := client.SignPKCS7Hash(ctx, p.digest, creds, cert.ID, otp, session)
+	cms, e := client.SignPKCS7Hash(ctx, p.digest, creds, cert.ID, otp, session, true)
 	if e != nil {
 		return nil, nil, e
 	}

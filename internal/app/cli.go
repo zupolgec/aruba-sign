@@ -291,7 +291,7 @@ func (c *CLI) profileCommand() *cobra.Command {
 		if _, e = NewSOAP(p.Endpoint); e != nil {
 			return e
 		}
-		p.DocumentTransfer = "full"
+		p.DocumentTransfer = "hash_only"
 		if tsaURL != "" {
 			if e := checkTSAURL(tsaURL); e != nil {
 				return e
@@ -853,7 +853,7 @@ func (c *CLI) doctorCommand() *cobra.Command {
 		if e != nil {
 			return e
 		}
-		out := map[string]any{"schema_version": 1, "backend": "arss-soap", "certificate_id": cert.ID, "certificate_sha256": fingerprint(cert.Cert.Raw), "not_after": cert.Cert.NotAfter, "otp_generated": false, "tsa_configured": p.TSAURL != "", "document_transfer": "full"}
+		out := map[string]any{"schema_version": 1, "backend": "arss-soap", "certificate_id": cert.ID, "certificate_sha256": fingerprint(cert.Cert.Raw), "not_after": cert.Cert.NotAfter, "otp_generated": false, "tsa_configured": p.TSAURL != "", "document_transfer": "hash_only"}
 		if client.ClockSkewKnown {
 			out["clock_skew_seconds"] = int(client.ClockSkew.Seconds())
 		}
@@ -884,10 +884,10 @@ func (c *CLI) doctorCommand() *cobra.Command {
 }
 func (c *CLI) capabilitiesCommand() *cobra.Command {
 	return &cobra.Command{Use: "capabilities", Args: cobra.NoArgs, Short: "Capacità implementate; non effettua firme di prova", RunE: func(cmd *cobra.Command, args []string) error {
-		implemented := []string{"cades", "pades", "pades-certify", "pades-placements", "batch", "cosign-cades", "cosign-pades", "countersign-cades", "timestamp-tsr", "timestamp-tsd", "timestamp-cades", "timestamp-pades", "inspect", "extract", "verify-integrity", "verify-trusted", "1password", "keychain", "native-totp", "credentials-fd"}
-		unsupported := []string{"qualified", "hash-only-sign", "lt-lta", "pades-countersign", "pdf-semantic-revision-validation"}
+		implemented := []string{"cades", "pades", "pades-certify", "pades-placements", "hash-only-sign", "batch", "cosign-cades", "cosign-pades", "countersign-cades", "timestamp-tsr", "timestamp-tsd", "timestamp-cades", "timestamp-pades", "inspect", "extract", "verify-integrity", "verify-trusted", "1password", "keychain", "native-totp", "credentials-fd"}
+		unsupported := []string{"qualified", "lt-lta", "pades-countersign", "pdf-semantic-revision-validation"}
 		if c.JSON {
-			return c.emit(map[string]any{"schema_version": 1, "version": Version, "backend": "arss-soap", "document_transfer": "full", "implemented": implemented, "unsupported": unsupported, "account_entitlements": "not_probed", "timestamp_off": "unsupported"})
+			return c.emit(map[string]any{"schema_version": 1, "version": Version, "backend": "arss-soap", "document_transfer": "hash_only", "implemented": implemented, "unsupported": unsupported, "account_entitlements": "not_probed", "timestamp_off": "unsupported"})
 		}
 		var rows [][]string
 		for _, f := range implemented {

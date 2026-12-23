@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/xml"
@@ -224,26 +225,17 @@ func signParams(data []byte, c Credentials, certID, otp, session string) Element
 	return el("SignRequestV2", "", el("binaryinput", base64.StdEncoding.EncodeToString(data)), el("certID", certID), ident("identity", c, otp), el("requiredmark", "false"), el("session_id", session), el("transport", "BYNARYNET"))
 }
 
-// Sign produces CAdES envelopes remotely. PAdES is assembled locally and
-// only its digest is signed, with SignPKCS7Hash.
-func (s *SOAPClient) Sign(ctx context.Context, data []byte, c Credentials, certID, otp, session string, cosign bool) ([]byte, error) {
-	op := "pkcs7signV2"
-	params := []Element{signParams(data, c, certID, otp, session), el("detached", "false")}
-	if cosign {
-		op = "addpkcs7sign"
-	} else {
-		params = append(params, el("returnder", "true"))
-	}
-	return s.binaryOutput(ctx, op, params...)
-}
-
-// SignPKCS7Hash asks for a detached CMS over a SHA-256 digest computed
-// locally, without signing-time (the PDF carries /M). The signature
-// timestamp comes from the account configuration: requiredmark=true is
-// answered with "Generic error" (verified live on 23 November 2026), so the
+// SignPKCS7Hash asks Aruba for a detached CMS over a 32-byte SHA-256 digest
+// computed locally, so the document never leaves this machine. PAdES excludes
+// signing-time (the PDF carries /M); CAdES keeps it (ETSI EN 319 122-1). The
+// signature timestamp comes from the account configuration: requiredmark=true
+// is answered with "Generic error" (verified live on 23 November 2026), so the
 // caller checks the mark in the result instead.
-func (s *SOAPClient) SignPKCS7Hash(ctx context.Context, digest []byte, c Credentials, certID, otp, session string) ([]byte, error) {
-	return s.binaryOutput(ctx, "pkcs7signhash", signParams(digest, c, certID, otp, session), el("countersignature", "false"), el("excludeSigningTime", "true"))
+func (s *SOAPClient) SignPKCS7Hash(ctx context.Context, digest []byte, c Credentials, certID, otp, session string, excludeSigningTime bool) ([]byte, error) {
+	if len(digest) != sha256.Size {
+		return nil, fail(2, "digest", "pkcs7signhash accetta solo un'impronta SHA-256 di 32 byte")
+	}
+	return s.binaryOutput(ctx, "pkcs7signhash", signParams(digest, c, certID, otp, session), el("countersignature", "false"), el("excludeSigningTime", strconv.FormatBool(excludeSigningTime)))
 }
 func (s *SOAPClient) binaryOutput(ctx context.Context, op string, params ...Element) ([]byte, error) {
 	r, e := s.Call(ctx, op, params...)

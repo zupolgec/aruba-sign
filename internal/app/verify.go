@@ -170,19 +170,23 @@ func verifySigners(ctx context.Context, sd cmsSigned, p *pkcs7.PKCS7, content []
 			return nil, fail(5, "certificate", "certificato firmatario assente")
 		}
 		report := SignatureReport{ID: signatureID(si, cert, parent), Parent: parent, Subject: cert.Subject.String(), CertificateSHA256: fingerprint(cert.Raw), Checks: map[string]Check{}, CoversCurrent: true}
-		q := *p
+		// Verify each SignerInfo in an isolated detached view carrying only
+		// the resolved signer certificate so duplicate signatures or colliding
+		// issuer+serial certificates can never cross-match another SignerInfo.
+		singleSD := sd
+		singleSD.Signers = []cmsSigner{si}
+		singleSD.Certificates = asn1.RawValue{Class: 2, Tag: 0, IsCompound: true, Bytes: cert.Raw}
+		singleSD.CRLs = asn1.RawValue{}
+		singleSD.Content.Content = asn1.RawValue{}
+		singleDER, e := encodeCMS(singleSD)
+		if e != nil {
+			return nil, fail(5, "signer", "firmatario CMS non codificabile")
+		}
+		q, e := pkcs7.Parse(singleDER)
+		if e != nil || len(q.Signers) != 1 {
+			return nil, fail(5, "signer", "firmatario CMS non interpretabile")
+		}
 		q.Content = content
-		index := -1
-		for j, s := range p.Signers {
-			if bytes.Equal(s.EncryptedDigest, si.Signature) && s.IssuerAndSerialNumber.SerialNumber.Cmp(si.Issuer.Serial) == 0 {
-				index = j
-				break
-			}
-		}
-		if index < 0 {
-			return nil, fail(5, "signer", "firmatario CMS non corrispondente")
-		}
-		q.Signers = p.Signers[index : index+1]
 		// CurrentTime prevents pkcs7 from using the unauthenticated trust of signingTime.
 		report.Checks["signature"] = Passed
 		if q.VerifyWithOpts(x509.VerifyOptions{CurrentTime: opts.At}) != nil {
@@ -265,10 +269,11 @@ func verifySigners(ctx context.Context, sd cmsSigned, p *pkcs7.PKCS7, content []
 				if e != nil {
 					return nil, fail(5, "counter", "controfirmatario non leggibile")
 				}
-				report.CounterSignatures, e = verifySigners(ctx, childSD, cp, si.Signature, opts, report.ID, depth+1)
+				counters, e := verifySigners(ctx, childSD, cp, si.Signature, opts, report.ID, depth+1)
 				if e != nil {
 					return nil, e
 				}
+				report.CounterSignatures = append(report.CounterSignatures, counters...)
 			}
 		}
 		report.Checks["trust"] = NotChecked

@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
@@ -25,14 +26,18 @@ import (
 type fakeAruba struct {
 	t                 *testing.T
 	signer            testPKI
+	extraCerts        []*x509.Certificate
+	extraCRLs         [][]byte
 	tsa               TSAClient
+	noTimestamp       bool
 	calls             map[string]int
+	requests          [][]byte
 	signCalls, failAt int
 	truncateAt        int // sign call whose response breaks after the server got it
 	gatewayErrorAt    int // sign call answered 504 by a gateway after forwarding
 	gatewayStatus     int // status for gatewayErrorAt, 504 when zero
 	serverOffset      time.Duration
-	cmsDefect         string // pkcs7signhash: "oversize" or "digest"
+	cmsDefect         string // pkcs7signhash defect mode
 }
 
 func (f *fakeAruba) client() *SOAPClient {
@@ -40,6 +45,7 @@ func (f *fakeAruba) client() *SOAPClient {
 }
 func (f *fakeAruba) roundtrip(req *http.Request) (*http.Response, error) {
 	b, _ := io.ReadAll(req.Body)
+	f.requests = append(f.requests, bytes.Clone(b))
 	var envelope Element
 	if xml.Unmarshal(b, &envelope) != nil {
 		f.t.Fatal("bad request XML")
@@ -83,19 +89,33 @@ func (f *fakeAruba) roundtrip(req *http.Request) (*http.Response, error) {
 		case "pkcs7signhash":
 			// Like the live service: requiredmark=true is refused, and the
 			// account adds the signature timestamp on its own.
-			if len(content) != 32 || op.value("excludeSigningTime") != "true" || op.value("countersignature") != "false" || op.value("requiredmark") != "false" {
+			excludeTime := op.value("excludeSigningTime")
+			if len(content) != 32 || (excludeTime != "true" && excludeTime != "false") || op.value("countersignature") != "false" || op.value("requiredmark") != "false" {
 				f.t.Fatal("pkcs7signhash request")
 			}
 			mark := TokenMaker(f.tsa.Token)
+			if f.noTimestamp {
+				mark = nil
+			}
 			switch f.cmsDefect {
 			case "digest":
 				content = make([]byte, 32)
 			case "oversize":
 				mark = nil
 			}
-			output = detachedCMS(f.t, content, f.signer, mark)
+			includeTime := excludeTime == "false"
+			if f.cmsDefect == "no_signing_time" {
+				includeTime = false
+			}
+			output = detachedCMSCustom(f.t, content, f.signer, mark, includeTime, f.extraCerts, f.extraCRLs, f.cmsDefect)
 			if f.cmsDefect == "ber" {
 				output = toIndefinite(f.t, output)
+			}
+			if f.cmsDefect == "attached" {
+				sd, _ := parseCMS(output)
+				octets, _ := asn1.Marshal([]byte("unexpected"))
+				sd.Content.Content = asn1.RawValue{Class: 2, Tag: 0, IsCompound: true, Bytes: octets}
+				output, _ = encodeCMS(sd)
 			}
 			if f.cmsDefect == "oversize" {
 				// Well-formed, but beyond the space reserved in the PDF.
@@ -104,23 +124,6 @@ func (f *fakeAruba) roundtrip(req *http.Request) (*http.Response, error) {
 				sd.Signers[0].Unsigned = append(sd.Signers[0].Unsigned, rawAttr(asn1.ObjectIdentifier{1, 2, 3, 4, 5}, filler))
 				output, _ = encodeCMS(sd)
 			}
-		case "pkcs7signV2":
-			output = signCMS(f.t, content, f.signer)
-			output, e = addCMSTimestamp(req.Context(), output, "all", f.tsa.Token)
-		case "addpkcs7sign":
-			sd, e := parseCMS(content)
-			if e != nil {
-				f.t.Fatal(e)
-			}
-			original, e := contentBytes(sd)
-			if e != nil {
-				f.t.Fatal(e)
-			}
-			extra := signCMS(f.t, original, f.signer)
-			newSD, _ := parseCMS(extra)
-			sd.Signers = append(sd.Signers, newSD.Signers...)
-			appendCertificate(&sd, f.signer.Cert)
-			output, e = encodeCMS(sd)
 		default:
 			f.t.Fatalf("unexpected operation %s", op.XMLName.Local)
 		}
@@ -197,7 +200,7 @@ func TestLostResponseIsUnknownOutcome(t *testing.T) {
 			if r[0].Outcome != "completed" || r[1].Outcome != "unknown" || r[2].Outcome != "completed" || len(r[1].Warnings) == 0 {
 				t.Fatalf("results %+v", r)
 			}
-			if f.calls["pkcs7signV2"] != 3 {
+			if f.calls["pkcs7signhash"] != 3 {
 				t.Fatal("unknown item retried", f.calls)
 			}
 		})
@@ -282,7 +285,7 @@ func TestBatchSessionEndToEnd(t *testing.T) {
 	if e := executeOperation(c, "sign", args...); e != nil {
 		t.Fatal(safeError(e))
 	}
-	if f.calls["opensession"] != 1 || f.calls["closesession"] != 1 || f.calls["pkcs7signV2"] != 3 {
+	if f.calls["opensession"] != 1 || f.calls["closesession"] != 1 || f.calls["pkcs7signhash"] != 3 {
 		t.Fatal(f.calls)
 	}
 	for _, path := range paths {
@@ -310,7 +313,7 @@ func TestBatchPartialNoRetry(t *testing.T) {
 	if ExitCode(e) != 7 {
 		t.Fatal(e)
 	}
-	if f.calls["pkcs7signV2"] != 3 || f.calls["closesession"] != 1 {
+	if f.calls["pkcs7signhash"] != 3 || f.calls["closesession"] != 1 {
 		t.Fatal("retry or session leak", f.calls)
 	}
 	if _, e = os.Stat(paths[1] + ".p7m"); !os.IsNotExist(e) {

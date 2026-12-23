@@ -78,7 +78,7 @@ func TestUnknownRemoteOutcomeDominatesExitCode(t *testing.T) {
 		return &SOAPClient{Endpoint: DefaultEndpoint, HTTP: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			b, _ := io.ReadAll(req.Body)
 			req.Body = io.NopCloser(bytes.NewReader(b))
-			if strings.Contains(string(b), "pkcs7signV2") {
+			if strings.Contains(string(b), "pkcs7signhash") {
 				signs++
 				if signs == 1 {
 					// The request reached the provider; the answer is lost and the

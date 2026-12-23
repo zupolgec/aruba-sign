@@ -23,6 +23,11 @@ If a documented command or flag is missing, compare `aruba-sign --version` with
 installed version is older (a build from source updates with `git pull && make
 install`). `aruba-sign help <command>` is authoritative; this file is a summary.
 
+Then check `aruba-sign capabilities --json` before signing and verify
+`document_transfer == "hash_only"` and `"hash-only-sign"` is in `implemented`: an
+older CLI in `PATH` would still upload the full document for CAdES. If the capability
+is missing, stop and ask the user to upgrade (`aruba-sign upgrade`) before signing.
+
 Then `aruba-sign profile list --json`. If no profile exists, the user must create one
 themselves, for example with 1Password references (no secrets on the command line):
 
@@ -68,7 +73,9 @@ Never ask for passwords, OTP codes or seeds in chat.
    `aruba-sign sign --dry-run --json --format cades FILE...` (or `--format pades`)
    Show the user the planned outputs (`results[].output`). Note each `input_sha256`.
 2. If the user has not already clearly asked to sign exactly these files, confirm first.
-3. Sign:
+3. Sign (only after verifying `document_transfer == "hash_only"` via
+   `aruba-sign capabilities --json`; documents never leave the device — only the
+   SHA-256 digest is sent to Aruba for CAdES, PAdES, cosign and countersign):
    - `.p7m` (default, any file): `aruba-sign sign --format cades --timestamp auto --json FILE...`
    - signed PDF that stays a PDF: `aruba-sign sign --format pades --timestamp auto --json FILE.pdf`
    - PAdES certification signature (DocMDP), only if the user explicitly asks to
@@ -151,9 +158,11 @@ when running unattended.
 - 6 indeterminate.
 - 7 partial batch or manifest not saved: check `results[]`. A result with
   `outcome: unknown` (Aruba's or the TSA's answer lost after sending, or
-  `error_kind: issued_not_saved`: issued but not saved) makes the exit 4 instead: never
-  sign that file again without checking.
-- 8 unsupported.
+  `error_kind: issued_not_saved`: issued but not saved, or CAdES rejected locally
+  after issuance) makes the exit 4 instead: never sign that file again without
+  checking. Only `issued_not_saved` also stops the batch under `--continue-on-error`
+  (remaining files are `not_attempted`).
+- 8 unsupported (including `cosign --format cades` on LTA envelopes with archive timestamps).
 - 130 / 143 interrupted by Ctrl-C / SIGTERM: if a signature may have been sent,
   check the output before any retry.
 

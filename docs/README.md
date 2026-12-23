@@ -200,8 +200,13 @@ dell'immagine, non l'immagine: se il file si sposta, l'aspetto va aggiornato.
 ./aruba-sign extract --output originale.bin firmato.p7m
 ```
 
-La controfirma CAdES firma il valore della firma selezionata. Non crea un p7m
-annidato. Per una seconda firma PDF usare `cosign`. `inspect` mostra ID stabili,
+La busta `.p7m` di `sign` e `cosign` CAdES è assemblata in locale: ad Aruba arriva
+solo l'impronta SHA-256 del documento originale (`pkcs7signhash`), mai il file
+completo. `cosign` controlla la busta in preflight prima di acquisire OTP (rifiutando
+buste con attributi LTA/archive timestamp con codice 8, e buste con collisioni
+issuer/seriale o vicine al limite ASN.1 con codice 5; il controllo sulle collisioni
+del certificato vale anche per `countersign`). La controfirma CAdES firma il valore della firma selezionata (`signhash`).
+Non crea un p7m annidato. Per una seconda firma PDF usare `cosign`. `inspect` mostra ID stabili,
 anche delle controfirme; `--all-signatures` seleziona solo il primo livello.
 
 `integrity` verifica digest, firme e legami delle marche; non dichiara fiducia nel
@@ -237,8 +242,10 @@ TSR marca l'intero file, anche non firmato: conservare l'originale per verificar
 TSD include il documento. Il timestamp CAdES protegge la signature value selezionata,
 anche una controfirma; DocTimeStamp aggiunge una revisione PDF, senza firma personale.
 Una firma già marcata non viene rimarcata: il rinnovo LTA è fuori ambito.
-La TSA riceve l'impronta; per la firma documentale ARSS riceve invece il file completo.
-Il vincolo di profilo `hash_only` viene rifiutato, senza fallback silenzioso.
+Tutte le operazioni di firma e marcatura (CAdES, PAdES, cosign, controfirma e TSA)
+inviano ai server remoti soltanto l'impronta SHA-256: il documento originale non
+lascia mai il dispositivo. I profili dichiarano `document_transfer: hash_only` (i
+profili esistenti con `full` restano compatibili).
 
 ## Affidabilità e automazione
 
@@ -257,7 +264,9 @@ segnala su stderr (non con `--json`). Con `--manual-otp` attende prima di chiede
 passato con `--otp-fd` non è controllabile. Per più file conviene comunque un unico
 batch: un solo OTP per tutti.
 Nessun retry automatico delle firme; un timeout può avere esito remoto sconosciuto.
-`--continue-on-error` prosegue sugli altri file. I file mai inviati hanno esito `not_attempted`. Il manifest registra hash ed esiti,
+`--continue-on-error` prosegue sugli altri file, tranne su `issued_not_saved` (dove il
+batch si arresta comunque per non emettere ulteriori firme inutilizzabili). I file mai
+inviati hanno esito `not_attempted`. Il manifest registra hash ed esiti,
 non segreti; non riprende automaticamente un batch. Se il manifest diventa non scrivibile dopo
 l’emissione, stdout conserva i risultati e l’uscita è 7: non ripetere le firme. Un file
 con risposta Aruba persa dopo l'invio ha esito `unknown` e porta l'uscita a 4, che

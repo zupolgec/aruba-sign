@@ -16,9 +16,9 @@ pratica reale. Le evidenze personali restano in `test-output/go-live/`, ignorata
 | Operazione | Prova ed esito |
 |---|---|
 | 1Password e certificato | Profilo personale esplicito, `doctor` riuscito; segreti catturati solo in memoria |
-| Batch CAdES + marca | Tre file: testo, binario NUL/FF e PDF; una sessione, tre output verificati, tre marche |
-| Interoperabilità CAdES | OpenSSL verifica le firme e recupera esattamente i tre contenuti originali |
-| Cosign CAdES | Due SignerInfo sul medesimo contenuto; conservate firma e marca precedenti |
+| Batch CAdES + marca (prova storica 0.1.0, `pkcs7signV2`) | Tre file: testo, binario NUL/FF e PDF; una sessione, tre output verificati, tre marche (`pkcs7signV2` rimosso nella versione hash-only) |
+| Interoperabilità CAdES (prova storica 0.1.0, `pkcs7signV2`) | OpenSSL verifica le firme e recupera esattamente i tre contenuti originali |
+| Cosign CAdES (prova storica 0.1.0, `addpkcs7sign`) | Due SignerInfo sul medesimo contenuto; conservate firma e marca precedenti (`addpkcs7sign` rimosso nella versione hash-only) |
 | Controfirma CAdES (prova storica 0.1.0) | La prova interna non rilevava un errore DER; quei campioni non sono prova di interoperabilità e vengono rifiutati da 0.1.1 |
 | PAdES + marca | Firma integra, token corrispondente; OpenSSL verifica il CMS detached sul ByteRange |
 | PAdES visibile | 22 ottobre 2026, documenti sintetici A4: senza immagine Aruba disegna nome e data UTC; con `--image` logo a sinistra e testo a destra, come l'app. Prima firma scartata localmente (filtri ASCII85 non confrontabili), seconda conservata `.unverified` per diagnosi, terza pubblicata dopo la correzione. Poi aspetto identico all'app: comandi di disegno uguali (logo 55×55, Lato 11, tre righe) con testo composto dalla CLI, `bScaleFont` e `bShowDateTime=false` |
@@ -51,6 +51,46 @@ stato inviato due volte. Il significato ufficiale del codice non è documentato 
 WSDL; la causa è dedotta dagli orari. Dalla 0.1.1-dev la CLI attende la finestra
 successiva (test `TestOTPWindowNotReusedAcrossInvocations`, che riproduce il
 riuso senza la protezione) e `--placements` evita i comandi multipli.
+
+## CAdES assemblato in locale (23 dicembre 2026)
+
+`sign` e `cosign` in formato CAdES (`.p7m`) non usano più `pkcs7signV2` né
+`addpkcs7sign` e non inviano mai il documento originale né la busta `.p7m` ai server
+Aruba. La CLI calcola in locale l'impronta SHA-256 del contenuto originale, richiede
+ad ARSS solo `pkcs7signhash` sui 32 byte dell'impronta (con
+`excludeSigningTime=false` per ETSI EN 319 122-1 CAdES-B-B/B-T, così da preservare
+eventuali marche temporali dell'account Aruba, catena dei certificati ed evidenze
+OCSP/CRL restituite dal servizio), valida il CMS detached ricevuto (attributi firmati
+DER canonici sul filo, `SignerInfo` v1 con SHA-256, esattamente un `contentType=id-data`,
+`messageDigest` corrispondente, `signingCertificateV2` e `signingTime`) e assembla
+localmente il `.p7m` in DER canonico (inclusi `SignedData.version` calcolato dai
+campi presenti e `UnsignedAttributes` ordinati in DER):
+- `sign --format cades`: incorpora `eContent` nel `SignedData` normalizzato in DER;
+- `cosign --format cades`: valida in preflight la busta esistente (incluso il limite
+  di 64 firme e la ricodifica dei set locali) prima di leggere credenziali o OTP,
+  estrae localmente `eContent`, firma solo il suo digest SHA-256 e fonde il nuovo
+  `SignerInfo` insieme a `digestAlgorithms`, `certificates`, `crls` (inclusi OCSP CMS
+  v5 e CRL) e versione, preservando semanticamente contenuto, firme, controfirme,
+  marche ed ID (con set esterni normalizzati in DER).
+- Se l'assemblaggio o i controlli locali falliscono dopo l'emissione remota, l'esito è
+  `unknown` (`error_kind: issued_not_saved`, uscita 4, avviso esplicito di non ripetere,
+  arresto del batch anche con `--continue-on-error`) e `--keep-unverified` conserva il
+  CMS ricevuto/assemblato per diagnosi.
+
+Tutte le firme della CLI (CAdES, PAdES, cosign e controfirma) sono ora esclusivamente
+`hash_only`: `document_transfer: hash_only` è il default dei nuovi profili (i profili
+esistenti con `full` restano compatibili) e `capabilities` dichiara `hash-only-sign`
+implementata.
+
+Verificato in automatico (`internal/app/cades_test.go`) con PKI sintetiche a 3
+livelli, `aruba-sign verify` (`--policy integrity` e `--policy trusted`),
+`openssl cms -verify` e `openssl ts -verify` su file testuali, binari con byte NUL,
+file vuoti, risposte ARSS in BER a lunghezza indefinita, cosign tra CA distinte con
+controfirme/marche/OCSP preesistenti e controfirma successiva; verifica esplicita che
+né il documento né la sua codifica base64 compaiano mai nelle richieste SOAP.
+L'endpoint `pkcs7signhash` è stato provato live su ARSS il 23 novembre 2026 per PAdES
+(`excludeSigningTime=true`); la prova live dedicata per CAdES (`excludeSigningTime=false`)
+con profilo personale non è ancora stata registrata.
 
 ## PAdES assemblato in locale (23 novembre 2026)
 
@@ -324,9 +364,11 @@ di cobra in inglese; le tabelle sul terminale sono verificate solo a mano.
 - TSD: un documento incorporato e una prova RFC 5544; niente dataURI, metadati,
   Evidence Record o rinnovi concatenati. CMS: CAdES attached; formati avanzati e
   attributi non supportati falliscono, senza conversione implicita.
-- `sign`/`cosign` CAdES inviano l'intero documento ad ARSS. PAdES è assemblato in
-  locale e invia solo l'impronta SHA-256 (`pkcs7signhash`); controfirma firma
-  soltanto l'hash degli attributi CMS. `hash_only` generale non implementato.
+- Tutte le firme (`sign`/`cosign` CAdES e PAdES via `pkcs7signhash`, controfirma via
+  `signhash`) e le marche TSA inviano solo impronte SHA-256; il documento originale
+  non lascia il dispositivo (`document_transfer: hash_only`). La prova live su ARSS di
+  `pkcs7signhash` con `excludeSigningTime=false` (CAdES) resta da registrare accanto a
+  quella PAdES del 23 novembre 2026.
 - Batch seriale con sessione; metodi SOAP `_multiple` non usati. Le capacità
   dell'account non sono dedotte dal WSDL. Nessun retry automatico o resume automatico.
 - 1Password provato live su macOS. Vault nativo provato con simulazione e lettura
