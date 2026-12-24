@@ -140,7 +140,7 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 	f.MarkHidden("non-interactive")
 	f.Var(choice(&c.Color, "auto", "auto|always|never"), "color", "colori")
 	f.BoolVar(&c.noColor, "no-color", false, "come --color=never")
-	root.AddCommand(c.profileCommand(), c.appearanceCommand(), c.verifyCommand(false), c.verifyCommand(true), c.extractCommand(), c.doctorCommand(), c.capabilitiesCommand(), c.versionCommand(), c.skillCommand(), c.upgradeCommand())
+	root.AddCommand(c.profileCommand(), c.appearanceCommand(), c.cscCommand(), c.verifyCommand(false), c.verifyCommand(true), c.extractCommand(), c.doctorCommand(), c.capabilitiesCommand(), c.versionCommand(), c.skillCommand(), c.upgradeCommand())
 	for _, op := range []string{"sign", "cosign", "countersign", "timestamp"} {
 		root.AddCommand(c.operationCommand(op))
 	}
@@ -884,7 +884,7 @@ func (c *CLI) doctorCommand() *cobra.Command {
 }
 func (c *CLI) capabilitiesCommand() *cobra.Command {
 	return &cobra.Command{Use: "capabilities", Args: cobra.NoArgs, Short: "Capacità implementate; non effettua firme di prova", RunE: func(cmd *cobra.Command, args []string) error {
-		implemented := []string{"cades", "pades", "pades-certify", "pades-placements", "hash-only-sign", "batch", "cosign-cades", "cosign-pades", "countersign-cades", "timestamp-tsr", "timestamp-tsd", "timestamp-cades", "timestamp-pades", "inspect", "extract", "verify-integrity", "verify-trusted", "1password", "keychain", "native-totp", "credentials-fd"}
+		implemented := []string{"cades", "pades", "pades-certify", "pades-placements", "hash-only-sign", "batch", "cosign-cades", "cosign-pades", "countersign-cades", "csc-api-v2", "timestamp-tsr", "timestamp-tsd", "timestamp-cades", "timestamp-pades", "inspect", "extract", "verify-integrity", "verify-trusted", "1password", "keychain", "native-totp", "credentials-fd"}
 		unsupported := []string{"qualified", "lt-lta", "pades-countersign", "pdf-semantic-revision-validation"}
 		if c.JSON {
 			return c.emit(map[string]any{"schema_version": 1, "version": Version, "backend": "arss-soap", "document_transfer": "hash_only", "implemented": implemented, "unsupported": unsupported, "account_entitlements": "not_probed", "timestamp_off": "unsupported"})

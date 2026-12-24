@@ -51,6 +51,7 @@ aruba-sign doctor
 aruba-sign sign --format pades contratto.pdf
 aruba-sign sign --format pades --certify 1 contratto.pdf
 aruba-sign verify --policy integrity contratto.pdf
+aruba-sign csc serve --profile personale   # bridge locale CSC API v2 (127.0.0.1)
 ```
 
 `aruba-sign` senza argomenti mostra profilo e comandi principali; `aruba-sign help

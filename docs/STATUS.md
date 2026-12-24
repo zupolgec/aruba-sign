@@ -428,6 +428,40 @@ Limiti tecnici che restano dichiarati: verifica AdES/PDF indipendente più ampia
 matrice reale Windows/Linux e vault, account TSA operativi, audit mirato di parser e
 verificatore.
 
+## Bridge locale CSC API v2
+
+Implementato `aruba-sign csc serve`: server locale su solo loopback conforme a
+CSC API v2.0.0.0 (`info`, `credentials/list`, `credentials/info`,
+`credentials/authorize`, `signatures/signHash`) + `POST /oauth2/token`
+(`client_credentials`), TLS opzionale effimero (`--tls`, `--tls-cert-out`) o da
+file (`--tls-cert`/`--tls-key`), token effimero generato o da `--token-fd` /
+`--token-env`, cache certificati + catena AIA senza consumo OTP, SAD monouso
+SCAL2 con scadenza breve e protezione finestra TOTP (`0004`).
+
+Verificato in automatico (`go test -race ./...`):
+- Test unitari e di integrazione Go (`internal/app/csc_test.go`): rifiuto bind
+  non-loopback, Bearer + OAuth2 `client_credentials`, cache certificati e catena
+  AIA, SCAL2 (SAD scaduto, riutilizzato, replay concorrente, mismatch hash /
+  `credentialID`, algoritmi non supportati), multi-hash in una sola sessione
+  ARSS, modalità OTP (`any`, `auto`, `explicit`), separazione finestre TOTP,
+  nessun retry su errori remoti, PAdES end-to-end su HTTPS locale, contratto CLI
+  su binario reale con `--token-fd` e spegnimento pulito su SIGTERM.
+- Test end-to-end con client CSC indipendente reale (`internal/app/csc_pyhanko_e2e_test.go`
+  + `scripts/e2e_csc_pyhanko.py`): `pyHanko` `CSCSigner` firma un PDF PAdES
+  passando da `aruba-sign csc serve` contro mock ARSS (sia HTTP + OAuth2 + campi
+  v2 sia HTTPS `--tls` + Bearer + compatibilità campi v1), verificato da tre
+  validatori indipendenti: validatore PDF di `pyHanko` (`INTACT:TRUSTED`),
+  `aruba-sign verify --policy integrity` e Poppler `pdfsig` (`Signature is Valid.`).
+
+- Prova live (24 dicembre 2026, PDF sintetico locale in `test-output/csc-live/`,
+  profilo 1Password esplicito): `aruba-sign csc serve --tls` con OAuth2
+  `client_credentials` + `pyHanko CSCSigner` (`scripts/e2e_csc_pyhanko.py`) contro
+  ARSS Aruba reale (`SignHash` sulla sola impronta SHA-256, catena a 2 certificati
+  risolta via AIA senza OTP, chiusura pulita su SIGTERM); PDF firmato validato da
+  `pyHanko` (`INTACT`, `valid: true`, `UNTOUCHED`), `aruba-sign verify --policy
+  integrity --offline` (uscita 0, tutti i controlli `passed`) e Poppler `pdfsig`
+  (`Total document signed`, `Signature is Valid.`). Nessun dato personale committato.
+
 ## Regressioni della review
 
 I test in `internal/app/review_regression_test.go` verificano responder OCSP

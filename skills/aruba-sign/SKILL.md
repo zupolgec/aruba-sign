@@ -117,6 +117,13 @@ Other operations:
   `--timestamp required` it also needs `--tsa PROFILE`.
 - `timestamp --tsa PROFILE --format tsr|tsd|cades|pades`; `--format cades` needs
   `--signature ID` or `--all-signatures`. TSA profiles: `aruba-sign profile list --json`.
+- `csc serve`: start a loopback-only (`127.0.0.1` / `::1`) local CSC API v2.0 server
+  backed by Aruba ARSS `SignHash` (for external CSC clients like `pyHanko` or PDF editors).
+  Generates an ephemeral Bearer token by default (or reads one from `--token-fd N` >= 3
+  or `--token-env VAR`, never argv), supports `--profile NAME`, `--listen`, `--tls`
+  (with optional `--tls-cert-out PATH`), `--otp-mode any|auto|explicit`, `--sad-ttl`,
+  `--cert-cache-ttl`, and `--json` readiness output. Never bind non-loopback (refused with
+  exit 2). Only start it when the user explicitly asks to expose a local CSC bridge.
 
 ## Verifying and inspecting (local, no signing)
 

@@ -192,7 +192,18 @@ aruba-sign verify --policy trusted --trust-roots ca.pem file.p7m file.pdf --json
 aruba-sign verify --policy integrity --offline file.p7m
 aruba-sign verify --policy integrity --data originale.bin originale.bin.tsr
 aruba-sign extract --output originale.bin firmato.p7m
+
+aruba-sign csc serve --profile personale --listen 127.0.0.1:8080
+aruba-sign csc serve --tls --tls-cert-out /tmp/csc-tls.pem --listen 127.0.0.1:8443
 ```
+
+Il bridge locale `csc serve` implementa il profilo core **CSC API v2.0.0.0**
+(`POST /csc/v2/info`, `credentials/list`, `credentials/info`,
+`credentials/authorize`, `signatures/signHash` e `POST /oauth2/token`
+`client_credentials`) solo su loopback con autenticazione Bearer obbligatoria,
+cache certificati X.509 senza consumo di OTP, SAD monouso SCAL2 legati a
+`credentialID` + `hashes[]` + `numSignatures`, e firma remota tramite ARSS
+`SignHash` con verifica crittografica locale del risultato prima della risposta.
 
 Opzioni comuni: `--profile`, `--output-dir`, `--json`, `--no-input` (alias storico
 `--non-interactive`), `--color auto|always|never` (anche `--no-color`),

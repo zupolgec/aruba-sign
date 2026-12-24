@@ -311,7 +311,56 @@ Prevede prima un dry-run nello stesso formato, poi la firma dei soli file indica
 dall'utente, senza segreti nei comandi e senza alcun nuovo tentativo automatico
 dopo una firma reale non riuscita. Va aggiornata se cambiano comandi o codici di uscita.
 
+## Bridge locale CSC API v2
+
+`aruba-sign csc serve` espone su loopback (`127.0.0.1` o `::1`) un server locale
+conforme a **Cloud Signature Consortium (CSC) API v2.0.0.0** (ETSI TS 119 432),
+appoggiato a `SOAPClient.SignHash` di Aruba ARSS: al servizio remoto arriva solo
+l'impronta SHA-256 da firmare.
+
+```sh
+# Avvio su loopback con Bearer token effimero generato automaticamente
+aruba-sign csc serve --profile personale
+
+# HTTPS locale con certificato ECDSA effimero esportato per client che richiedono TLS
+aruba-sign csc serve --profile personale --tls --tls-cert-out /tmp/csc-tls.pem --listen 127.0.0.1:8443
+
+# Token fornito da descriptor privato >= 3 (mai in argv, mai stampato)
+aruba-sign csc serve --token-fd 3 3< token.txt
+```
+
+Endpoint esposti:
+- `POST /csc/v2/info` — discovery (`specs: "2.0.0.0"`, `authType`, `oauth2`, `methods`, `signAlgorithms`).
+- `POST /oauth2/token` — OAuth 2.0 `grant_type=client_credentials` (Basic auth o form) per ottenere un Bearer token temporaneo.
+- `POST /csc/v2/credentials/list` — profili di firma configurati come `credentialID` (esclude i profili `--store none`).
+- `POST /csc/v2/credentials/info` — certificato X.509 e catena AIA dalla cache in memoria (`--cert-cache-ttl`, default `1h`) **senza consumare OTP**; `SCAL: "2"`, `key.algo`, `key.len`, `auth.mode`.
+- `POST /csc/v2/credentials/authorize` — emette un **SAD** monouso con scadenza breve (`--sad-ttl`, default `60s`) legato esattamente a `credentialID` + `hashes[]` + `numSignatures`; supporta `hashes`/`hash`, `hashAlgorithmOID`/`hashAlgo`, `authData`/`OTP` e `--otp-mode any|auto|explicit`.
+- `POST /csc/v2/signatures/signHash` — verifica e consuma atomicamente il SAD, protegge la finestra TOTP (errore Aruba `0004`), apre una sessione ARSS, firma gli hash con `SignHash`, verifica localmente ogni firma contro la chiave pubblica e restituisce le firme base64. Nessun retry automatico dopo l'invio.
+
+Il server rifiuta qualsiasi bind non-loopback (`0.0.0.0`, `::`, interfacce LAN) e
+richiede autenticazione Bearer su tutti gli endpoint operativi.
+
+### Prova con un client CSC indipendente (`pyHanko`)
+
+Il repository include `scripts/e2e_csc_pyhanko.py` (eseguibile con `uv run`,
+dipendenze inline), usato anche dalla suite automatica su mock ARSS. Per una prova
+live su un PDF sintetico con un profilo reale (nessun segreto in argv):
+
+```sh
+# Terminale 1: avvia il bridge locale
+aruba-sign csc serve --profile personale --tls --tls-cert-out /tmp/csc-tls.pem --listen 127.0.0.1:8443
+
+# Terminale 2: esporta il token mostrato dal terminale 1 e firma con pyHanko CSCSigner
+export ARUBA_CSC_TOKEN='...'
+uv run scripts/e2e_csc_pyhanko.py \
+  --url https://127.0.0.1:8443 --tls-ca /tmp/csc-tls.pem --use-oauth2 \
+  --credential personale --input sintetico.pdf --output sintetico.csc.pdf
+aruba-sign verify --policy integrity sintetico.csc.pdf
+pdfsig sintetico.csc.pdf
+```
+
 ## Integrazione in applicazioni
 
 Progetto: [app companion e integrazione web](INTEGRATION.md). Della CLI sono già
-disponibili `--credentials-fd` sulle firme e il profilo server senza segreti.
+disponibili `--credentials-fd` sulle firme, il profilo server senza segreti e il
+bridge locale `aruba-sign csc serve`.

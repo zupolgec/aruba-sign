@@ -3,6 +3,19 @@
 Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
 [SemVer](https://semver.org/lang/it/). Il tag git `vX.Y.Z` è la fonte della versione.
 
+## [0.6.0] - 2026-12-24
+
+### Aggiunto
+- `aruba-sign csc serve`: bridge locale **CSC API v2.0.0.0** (ETSI TS 119 432) su
+  solo loopback (`127.0.0.1` / `::1`), autenticato con Bearer token effimero (o
+  `--token-fd` / `--token-env`) e `POST /oauth2/token` (`client_credentials`),
+  supporto `--tls` effimero (`--tls-cert-out`) o certificato/chiave PEM, cache
+  certificati X.509 + catena AIA senza consumo OTP, SAD monouso SCAL2 legati a
+  `credentialID` + `hashes[]` + `numSignatures`, multi-hash su sessione ARSS
+  `SignHash`, modalità OTP `any|auto|explicit` e protezione finestra TOTP (`0004`).
+- `scripts/e2e_csc_pyhanko.py` e suite end-to-end con client indipendente `pyHanko`
+  `CSCSigner` + verifica incrociata con `pyHanko`, `aruba-sign verify` e `pdfsig`.
+
 ## [0.5.0] - 2026-12-23
 
 ### Modificato
