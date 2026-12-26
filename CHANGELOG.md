@@ -3,6 +3,12 @@
 Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
 [SemVer](https://semver.org/lang/it/). Il tag git `vX.Y.Z` è la fonte della versione.
 
+## [Unreleased]
+
+### Modificato
+- Skill per gli agenti: le firme PAdES sono sempre visibili, salvo richiesta esplicita
+  di non mostrarle. Il default della CLI non cambia: senza `--rect` la firma è invisibile.
+
 ## [0.6.0] - 2026-12-24
 
 ### Aggiunto

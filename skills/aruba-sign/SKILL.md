@@ -70,14 +70,15 @@ Never ask for passwords, OTP codes or seeds in chat.
 
 1. Dry run with the same command and format you will use. It reads no credentials and
    contacts nothing:
-   `aruba-sign sign --dry-run --json --format cades FILE...` (or `--format pades`)
+   `aruba-sign sign --dry-run --json --format cades FILE...` (or `--format pades` with
+   its `--page` and `--rect`)
    Show the user the planned outputs (`results[].output`). Note each `input_sha256`.
 2. If the user has not already clearly asked to sign exactly these files, confirm first.
 3. Sign (only after verifying `document_transfer == "hash_only"` via
    `aruba-sign capabilities --json`; documents never leave the device — only the
    SHA-256 digest is sent to Aruba for CAdES, PAdES, cosign and countersign):
    - `.p7m` (default, any file): `aruba-sign sign --format cades --timestamp auto --json FILE...`
-   - signed PDF that stays a PDF: `aruba-sign sign --format pades --timestamp auto --json FILE.pdf`
+   - signed PDF that stays a PDF: `aruba-sign sign --format pades --page N --rect x1,y1,x2,y2 --timestamp auto --json FILE.pdf`
    - PAdES certification signature (DocMDP), only if the user explicitly asks to
      certify the PDF: add `--certify 1|2|3` (`1` no changes allowed, `2` form filling
      and signatures, `3` form filling, signatures and annotations). Only valid for
@@ -86,16 +87,20 @@ Never ask for passwords, OTP codes or seeds in chat.
      is an approval signature. Dry run, report, manifest and `verify`/`inspect` include
      `doc_mdp`. Note: this CLI refuses to `cosign` or `timestamp --format pades` an
      already certified PDF (exit 8), even for P=2 or P=3.
-   - visible PAdES signature, only if the user asks for it: add `--rect x1,y1,x2,y2`
-     (PDF points, origin bottom-left, A4 = 595×842) and optional `--page N` (default 1).
+   - **PAdES is always signed visibly**, even if the user does not mention it: always
+     pass `--rect x1,y1,x2,y2` (PDF points, origin bottom-left, A4 = 595×842) and
+     `--page N` (default 1). Without `--rect` the CLI makes an invisible signature:
+     omit it only when the user explicitly asks for no visible signature. The same
+     goes for `cosign --format pades`.
      The look matches the Aruba Sign app: optional logo, then holder name, local date
      and time, UTC offset. `--appearance NAME` picks a configured style (see
      `aruba-sign appearance list --json`; each profile allows some and has a default),
      `--image file.png` an ad-hoc logo, `--text` replaces only the name line.
-     Without `--rect` the PAdES signature is invisible. Use the same options in the
-     dry run: page, rectangle and appearance are checked there. If the user gives a
-     position in words ("bottom right of the last page"), propose concrete
-     coordinates and confirm them before signing.
+     Use the same options in the dry run: page, rectangle and appearance are checked
+     there. If the user gives no position, look at the pages and pick the space meant
+     for the signer, or a free area that covers no content. When you picked the
+     position, or the user gave it in words ("bottom right of the last page"), propose
+     concrete coordinates and confirm them before signing.
    - several visible PDFs, each on its own page/rectangle: **one** command with
      `--placements plan.json` instead of one command per file. The JSON maps each PDF
      (relative to the JSON's folder) to `{"page": N, "rect": [x1, y1, x2, y2]}`; extra
