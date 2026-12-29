@@ -462,6 +462,40 @@ Verificato in automatico (`go test -race ./...`):
   integrity --offline` (uscita 0, tutti i controlli `passed`) e Poppler `pdfsig`
   (`Total document signed`, `Signature is Valid.`). Nessun dato personale committato.
 
+### CSC v2 OOB (`authorizeCheck`), Sidetone e container Coolify (29 dicembre 2026)
+
+Esteso `aruba-sign csc serve` con:
+- Flusso asincrono CSC API v2.0 OOB compatibile con Darkline `v1.9.1+`:
+  `POST /csc/v2/credentials/authorize` → `HTTP 202 Accepted` (`{"handle"}`) +
+  `POST /csc/v2/credentials/authorizeCheck` (`202` pendente, `200` `{"SAD","expiresIn"}`
+  con consumo atomico monouso e binding SCAL2 completo, `403 access_denied` su rifiuto/OTP
+  non valido, `400 invalid_request` su scadenza/replay), discovery `credentials/authorizeCheck`
+  in `/csc/v2/info` e oggetto `ChallengeResponseOOB` in `/csc/v2/credentials/info`.
+- Backend **Sidetone** puro in Go (`internal/app/sidetone.go`, zero dipendenze esterne):
+  supporta token webhook (`whk_...`, `/hooks/:token`) e token agente (`hark_...`,
+  `/api/agent/interactions`), modalità `approval` (1-tap + auto-OTP lato server solo dopo
+  approvazione) e `reply` (OTP Aruba 6/8 cifre nella risposta push, senza seed sul server),
+  polling + webhook callback opzionale (`POST /csc/v2/oob/sidetone/callback` con Bearer
+  constant-time), cancellazione/ritiro notifiche su scadenza/errore/shutdown, segreti
+  solo via `--sidetone-token-env` / `--sidetone-token-fd`.
+- Modalità container/reverse-proxy opt-in (`--allow-non-loopback`, `--public-url`,
+  `--state-dir`, `--store env` e `--env-profile`, `GET /healthz`, `csc healthcheck`) e
+  `Dockerfile` multi-stage minimale `FROM scratch` (`USER 65532:65532`, `CGO_ENABLED=0`).
+
+Verificato in automatico (`internal/app/csc_oob_sidetone_test.go`, `go test -race ./...`):
+- Flusso completo Darkline-compatibile OOB `approval` + auto-OTP e `reply` (webhook API
+  e agent API) contro mock Sidetone e mock ARSS, verifica che ARSS non venga mai contattato
+  prima dell'approvazione e rifiuto di bypass via OTP in-band.
+- Callback webhook Sidetone con controllo Bearer constant-time, idempotenza su redelivery,
+  consumo concorrente atomico su 12 goroutine, SCAL2 mismatch, rifiuto utente, scadenza con
+  `/cancel` + `/withdraw` e sanitizzazione errori (nessun leak di token/URL o testo OTP).
+- Sicurezza flag container/reverse-proxy, `--store env`, `--env-profile`, `/healthz`,
+  contratto su binario reale con `--token-fd` / `--sidetone-token-fd` /
+  `--sidetone-callback-secret-fd`, `csc healthcheck` e cross-compilazione statica
+  Linux (`CGO_ENABLED=0`, binario ~12 MB).
+- Non ancora provato live contro Coolify / Sidetone produzione / Darkline iOS (da
+  eseguire in fase di deploy).
+
 ## Regressioni della review
 
 I test in `internal/app/review_regression_test.go` verificano responder OCSP

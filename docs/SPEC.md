@@ -197,11 +197,18 @@ aruba-sign csc serve --profile personale --listen 127.0.0.1:8080
 aruba-sign csc serve --tls --tls-cert-out /tmp/csc-tls.pem --listen 127.0.0.1:8443
 ```
 
-Il bridge locale `csc serve` implementa il profilo core **CSC API v2.0.0.0**
+Il bridge `csc serve` implementa il profilo core **CSC API v2.0.0.0**
 (`POST /csc/v2/info`, `credentials/list`, `credentials/info`,
-`credentials/authorize`, `signatures/signHash` e `POST /oauth2/token`
-`client_credentials`) solo su loopback con autenticazione Bearer obbligatoria,
-cache certificati X.509 senza consumo di OTP, SAD monouso SCAL2 legati a
+`credentials/authorize`, `credentials/authorizeCheck`, `signatures/signHash`,
+`POST /oauth2/token` `client_credentials` e `GET /healthz`). Di default ascolta
+solo su loopback con HTTPS effimero e autenticazione Bearer obbligatoria; il bind
+non-loopback dietro reverse proxy TLS è opt-in esplicito (`--allow-non-loopback` +
+`--public-url` + `--token-env`/`--token-fd`, con supporto profili headless
+`--store env` / `--env-profile`). Con approvazione push OOB Sidetone
+(`--sidetone-mode approval|reply`, client Go HTTP puro), `credentials/authorize`
+risponde `HTTP 202` con `handle` monouso SCAL2, verificato via
+`credentials/authorizeCheck` (polling e/o webhook callback Bearer constant-time).
+Cache certificati X.509 senza consumo OTP, SAD monouso SCAL2 legati a
 `credentialID` + `hashes[]` + `numSignatures`, e firma remota tramite ARSS
 `SignHash` con verifica crittografica locale del risultato prima della risposta.
 

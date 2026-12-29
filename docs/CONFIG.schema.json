@@ -43,6 +43,18 @@
           "otp_field": {
             "type": "string"
           },
+          "username_env": {
+            "type": "string",
+            "description": "nome variabile d'ambiente per username quando store=env (mai il valore)"
+          },
+          "password_env": {
+            "type": "string",
+            "description": "nome variabile d'ambiente per password quando store=env (mai il valore)"
+          },
+          "otp_uri_env": {
+            "type": "string",
+            "description": "nome variabile d'ambiente opzionale per URI otpauth://totp quando store=env"
+          },
           "otp_key": {
             "type": "string"
           },
@@ -72,6 +84,7 @@
             "enum": [
               "1password",
               "keychain",
+              "env",
               "none"
             ]
           },

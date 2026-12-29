@@ -27,6 +27,9 @@ type Profile struct {
 	UsernameField    string `json:"username_field,omitempty"`
 	PasswordField    string `json:"password_field,omitempty"`
 	OTPField         string `json:"otp_field,omitempty"`
+	UsernameEnv      string `json:"username_env,omitempty"`
+	PasswordEnv      string `json:"password_env,omitempty"`
+	OTPUriEnv        string `json:"otp_uri_env,omitempty"`
 	OTPKey           string `json:"otp_key,omitempty"`
 	OTPPeriod        uint   `json:"otp_period,omitempty"`
 	Domain           string `json:"domain,omitempty"`
@@ -202,6 +205,18 @@ func (p Profile) Load(ctx context.Context) (Credentials, error) {
 		if c.Domain == "" {
 			c.Domain = "firma"
 		}
+	case "env":
+		if p.UsernameEnv == "" || p.PasswordEnv == "" {
+			return c, fail(2, "config", "mancano username_env o password_env nel profilo env")
+		}
+		c.User = strings.TrimSpace(os.Getenv(p.UsernameEnv))
+		c.Password = strings.TrimSpace(os.Getenv(p.PasswordEnv))
+		if p.OTPUriEnv != "" {
+			c.OTPURI = strings.TrimSpace(os.Getenv(p.OTPUriEnv))
+		}
+		if c.User == "" || c.Password == "" {
+			return c, fail(3, "vault", "variabili d'ambiente credenziali mancanti ("+p.UsernameEnv+", "+p.PasswordEnv+")")
+		}
 	default:
 		return c, fail(2, "config", "provider credenziali non supportato")
 	}
@@ -299,6 +314,36 @@ func otpUsedPath(config, name string) (string, error) {
 		path = resolved
 	}
 	return path + "." + fingerprint([]byte(name))[:12] + ".otp-used", nil
+}
+
+// otpUsedPathInDir stores the OTP window timestamp inside an explicit state
+// directory (for headless containers where the config file is read-only or absent).
+func otpUsedPathInDir(dir, name string) (string, error) {
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return "", fail(2, "state_dir", "directory stato non scrivibile: "+dir)
+	}
+	return filepath.Join(dir, "aruba-sign."+fingerprint([]byte(name))[:12]+".otp-used"), nil
+}
+
+// validEnvVarName enforces that flags expecting an environment variable name
+// receive an identifier (e.g. ARUBA_USERNAME), never an inline secret value.
+func validEnvVarName(name string) bool {
+	if name == "" || len(name) > 128 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		ch := name[i]
+		if i == 0 {
+			if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_') {
+				return false
+			}
+		} else {
+			if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_') {
+				return false
+			}
+		}
+	}
+	return true
 }
 func lastOTPUse(path string) time.Time {
 	b, e := os.ReadFile(path)

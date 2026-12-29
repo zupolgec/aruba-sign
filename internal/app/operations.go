@@ -883,6 +883,18 @@ func profileLock(config, name string) (func(), error) {
 		path = resolved
 	}
 	lock := path + "." + fingerprint([]byte(name))[:12] + ".lock"
+	return acquireLockFile(lock)
+}
+
+func profileLockInDir(dir, name string) (func(), error) {
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return nil, fail(2, "state_dir", "directory stato non scrivibile: "+dir)
+	}
+	lock := filepath.Join(dir, "aruba-sign."+fingerprint([]byte(name))[:12]+".lock")
+	return acquireLockFile(lock)
+}
+
+func acquireLockFile(lock string) (func(), error) {
 	f, e := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {
 		return nil, fail(3, "locked", "profilo già in uso o lock residuo; verificare prima di rimuoverlo")

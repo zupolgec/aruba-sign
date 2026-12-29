@@ -3,6 +3,28 @@
 Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
 [SemVer](https://semver.org/lang/it/). Il tag git `vX.Y.Z` è la fonte della versione.
 
+## [Unreleased]
+
+### Aggiunto
+- Flusso asincrono **CSC API v2.0 OOB** compatibile con Darkline `v1.9.1+`:
+  `POST /csc/v2/credentials/authorize` restituisce `HTTP 202 Accepted` con `{"handle"}`
+  e `POST /csc/v2/credentials/authorizeCheck` gestisce il polling client fino al
+  rilascio atomico monouso del SAD SCAL2 (`200 OK`, `403 access_denied`, `400 invalid_request`);
+  discovery `credentials/authorizeCheck` in `/csc/v2/info` e oggetto
+  `ChallengeResponseOOB` in `/csc/v2/credentials/info`.
+- Integrazione **Sidetone** (`sidetone.page`) pura in Go (`--sidetone-mode approval|reply`,
+  `--sidetone-token-env`/`--sidetone-token-fd`, `--sidetone-url`, `--sidetone-title`,
+  `--sidetone-device`, `--approval-timeout`): supporta sia token webhook (`whk_...`) sia
+  token agente (`hark_...`), modalità 1-tap approval + auto-OTP lato server oppure OTP
+  Aruba in risposta push (senza seed sul server), polling + webhook callback opzionale
+  (`--sidetone-webhook`, `POST /csc/v2/oob/sidetone/callback` con Bearer constant-time)
+  e ritiro/cancellazione automatica delle notifiche scadute o annullate.
+- Modalità container/reverse-proxy opt-in per self-hosting (es. Coolify/Traefik):
+  `--allow-non-loopback`, `--public-url`, `--state-dir`, profili headless `--store env`
+  e `--env-profile`, endpoint `/healthz` non autenticato minimale, sottocomando
+  `aruba-sign csc healthcheck` e `Dockerfile` multi-stage minimale `FROM scratch`
+  (`CGO_ENABLED=0`, `USER 65532:65532`).
+
 ## [0.6.2] - 2026-12-29
 
 ### Modificato

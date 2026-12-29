@@ -122,14 +122,20 @@ var examples = map[string]string{
 	"aruba-sign appearance remove": `  aruba-sign appearance remove logo`,
 	"aruba-sign csc": `  # avvia il bridge locale CSC API v2 in HTTPS (porta 8080, poi 8443, poi casuale)
   aruba-sign csc serve
-  # solo un profilo, auto-OTP e output JSON pronto per script
-  aruba-sign csc serve --profile personale --otp-mode auto --json`,
+  # approvazione push OOB su Sidetone (1-tap + auto-OTP lato server)
+  aruba-sign csc serve --profile personale --sidetone-mode approval --sidetone-token-env SIDETONE_TOKEN`,
 	"aruba-sign csc serve": `  # avvia il server locale CSC API v2 in HTTPS con CA effimera e Bearer token
   aruba-sign csc serve --profile personale --otp-mode auto
-  # esporta la CA in un percorso fisso (per configurarla nel client, es. Darkline)
-  aruba-sign csc serve --profile personale --tls-cert-out /tmp/csc-ca.pem
-  # token passato su descriptor privato >= 3, senza segreti in argv
+  # approvazione push Sidetone in locale (polling, nessuna porta esposta)
+  aruba-sign csc serve --profile personale --sidetone-mode approval --sidetone-token-env SIDETONE_TOKEN
+  # deploy container/Coolify dietro reverse proxy HTTPS con Sidetone webhook callback
+  aruba-sign csc serve --allow-non-loopback --listen 0.0.0.0:8080 --tls=false \
+    --public-url https://sign.example.com --token-env ARUBA_CSC_TOKEN \
+    --env-profile personale --state-dir /tmp \
+    --sidetone-mode approval --sidetone-token-env SIDETONE_TOKEN --sidetone-webhook
+  # token passati su descriptor privati >= 3, senza segreti in argv
   aruba-sign csc serve --token-fd 3 3< token.txt`,
+	"aruba-sign csc healthcheck": `  aruba-sign csc healthcheck --url http://127.0.0.1:8080/healthz`,
 	"aruba-sign doctor": `  aruba-sign doctor --profile personale
   aruba-sign doctor --json`,
 	"aruba-sign capabilities": `  aruba-sign capabilities --json`,

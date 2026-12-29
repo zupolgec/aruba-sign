@@ -21,6 +21,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -40,13 +41,19 @@ const (
 	oidCurveP256            = "1.2.840.10045.3.1.7"
 	oidCurveP384            = "1.3.132.0.34"
 	oidCurveP521            = "1.3.132.0.35"
-	cscDefaultListen        = "127.0.0.1:8080"
-	cscDefaultSADTTL        = 60 * time.Second
-	cscMinSADTTL            = 10 * time.Second
-	cscMaxSADTTL            = 5 * time.Minute
-	cscDefaultCertCacheTTL  = time.Hour
-	cscDefaultOAuthClientID = "aruba-sign"
-	cscOAuthTokenTTL        = time.Hour
+	cscDefaultListen               = "127.0.0.1:8080"
+	cscDefaultSADTTL               = 60 * time.Second
+	cscMinSADTTL                   = 10 * time.Second
+	cscMaxSADTTL                   = 5 * time.Minute
+	cscDefaultCertCacheTTL         = time.Hour
+	cscDefaultOAuthClientID        = "aruba-sign"
+	cscOAuthTokenTTL               = time.Hour
+	cscDefaultApprovalTimeout      = 180 * time.Second
+	cscMinApprovalTimeout          = 30 * time.Second
+	cscMaxApprovalTimeout          = 10 * time.Minute
+	cscDefaultApprovalPollInterval = time.Second
+	cscOOBCallbackPath             = "/csc/v2/oob/sidetone/callback"
+	cscMaxPendingHandles           = 256
 )
 
 // CSC API v2.0 JSON structures.
@@ -177,6 +184,17 @@ type cscAuthorizeResponse struct {
 	ExpiresIn int    `json:"expiresIn"`
 }
 
+// cscAuthorizePendingResponse is returned with HTTP 202 Accepted when OOB user
+// authorization is pending (CSC API v2.0 §11.9 / §11.10).
+type cscAuthorizePendingResponse struct {
+	Handle string `json:"handle"`
+}
+
+type cscAuthorizeCheckRequest struct {
+	Handle     string `json:"handle"`
+	ClientData string `json:"clientData,omitempty"`
+}
+
 // cscSignHashRequest accepts canonical CSC v2.0 fields (hashes,
 // hashAlgorithmOID) as well as CSC v1/pyHanko field aliases (hash, hashAlgo).
 type cscSignHashRequest struct {
@@ -222,6 +240,48 @@ func validateLoopbackListen(addr string) (string, error) {
 		return "", fail(2, "listen", "il server CSC locale accetta solo indirizzi di loopback (127.0.0.1, ::1, localhost)")
 	}
 	return net.JoinHostPort(ip.String(), port), nil
+}
+
+// validateListenAddr validates --listen; non-loopback addresses require explicit
+// opt-in via allowNonLoopback (for container / reverse-proxy deployments).
+func validateListenAddr(addr string, allowNonLoopback bool) (string, error) {
+	if !allowNonLoopback {
+		return validateLoopbackListen(addr)
+	}
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil || port == "" {
+		return "", fail(2, "listen", "valore non valido per --listen: usare host:porta (es. 0.0.0.0:8080)")
+	}
+	if host == "" {
+		return net.JoinHostPort("0.0.0.0", port), nil
+	}
+	if strings.EqualFold(host, "localhost") {
+		return net.JoinHostPort("127.0.0.1", port), nil
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return net.JoinHostPort(ip.String(), port), nil
+	}
+	if strings.ContainsAny(host, " \t\r\n/@?#") {
+		return "", fail(2, "listen", "host non valido per --listen")
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+// validatePublicURL validates --public-url (must be an https:// origin/base URL
+// without credentials, query, or fragment).
+func validatePublicURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fail(2, "public_url", "valore mancante per --public-url")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return "", fail(2, "public_url", "valore non valido per --public-url: serve un indirizzo https:// con host valido")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", fail(2, "public_url", "--public-url non può contenere credenziali, query o frammenti")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
 }
 
 func randomSecretToken() (string, error) {
@@ -438,6 +498,390 @@ func (s *sadStore) pruneLocked(now time.Time) {
 			delete(s.entries, k)
 		}
 	}
+}
+
+// authHandleEntry holds a pending OOB authorization transaction with full SCAL2
+// binding until it is atomically exchanged for a SAD (or denied/expired).
+type authHandleEntry struct {
+	CredentialID  string
+	Hashes        [][]byte
+	HashAlgoOID   string
+	NumSignatures int
+	SADTTL        time.Duration
+	EventID       string
+	CorrelationID string
+	Mode          OOBApprovalMode
+	CreatedAt     time.Time
+	ExpiresAt     time.Time
+	LastPollAt    time.Time
+	PollInFlight  bool
+	Status        OOBStatusKind
+	ReplyOTP      string
+	Consumed      bool
+	Withdrawn     bool
+}
+
+type authCheckOutcome int
+
+const (
+	authCheckPending authCheckOutcome = iota
+	authCheckApproved
+	authCheckDenied
+	authCheckInvalidOTP
+	authCheckExpired
+	authCheckInvalid
+)
+
+type authCheckResult struct {
+	Outcome       authCheckOutcome
+	CredentialID  string
+	Hashes        [][]byte
+	HashAlgoOID   string
+	SADTTL        time.Duration
+	OTP           string
+	CancelEventID string
+}
+
+type authHandleStore struct {
+	mu        sync.Mutex
+	entries   map[[32]byte]*authHandleEntry
+	byEventID map[string][32]byte
+	now       func() time.Time
+}
+
+func newAuthHandleStore(now func() time.Time) *authHandleStore {
+	if now == nil {
+		now = time.Now
+	}
+	return &authHandleStore{
+		entries:   map[[32]byte]*authHandleEntry{},
+		byEventID: map[string][32]byte{},
+		now:       now,
+	}
+}
+
+func (a *authHandleStore) create(credID string, hashes [][]byte, hashAlgoOID string, sadTTL time.Duration, eventID, correlationID string, mode OOBApprovalMode, ttl time.Duration) (string, error) {
+	handle, err := randomSecretToken()
+	if err != nil {
+		return "", err
+	}
+	key := sha256.Sum256([]byte(handle))
+	copied := make([][]byte, len(hashes))
+	for i, h := range hashes {
+		copied[i] = append([]byte(nil), h...)
+	}
+	now := a.now()
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.entries) >= cscMaxPendingHandles {
+		return "", errors.New("troppe richieste di autorizzazione pendenti")
+	}
+	a.entries[key] = &authHandleEntry{
+		CredentialID:  credID,
+		Hashes:        copied,
+		HashAlgoOID:   hashAlgoOID,
+		NumSignatures: len(copied),
+		SADTTL:        sadTTL,
+		EventID:       eventID,
+		CorrelationID: correlationID,
+		Mode:          mode,
+		CreatedAt:     now,
+		ExpiresAt:     now.Add(ttl),
+		Status:        OOBStatusPending,
+	}
+	if eventID != "" {
+		a.byEventID[eventID] = key
+	}
+	return handle, nil
+}
+
+// applyCallback records an OOB answer delivered via webhook callback.
+// Returns true if a pending, unexpired handle was updated; idempotent on replays.
+func (a *authHandleStore) applyCallback(eventID, correlationID string, st OOBStatus) bool {
+	if eventID == "" || st.Status == OOBStatusPending {
+		return false
+	}
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	key, ok := a.byEventID[eventID]
+	if !ok {
+		return false
+	}
+	entry, ok := a.entries[key]
+	if !ok || entry.Consumed || entry.Status != OOBStatusPending || !now.Before(entry.ExpiresAt) {
+		return false
+	}
+	if correlationID != "" && entry.CorrelationID != "" && correlationID != entry.CorrelationID {
+		return false
+	}
+	entry.Status = st.Status
+	if st.Status == OOBStatusReplied {
+		entry.ReplyOTP = st.Text
+	}
+	return true
+}
+
+// checkAndConsume inspects a pending handle, polling the OOB backend outside
+// the lock when due, and atomically consumes the handle upon terminal state.
+func (a *authHandleStore) checkAndConsume(handle string, pollFn func(eventID string) (OOBStatus, error), pollInterval time.Duration) (authCheckResult, []string) {
+	if handle == "" {
+		return authCheckResult{Outcome: authCheckInvalid}, nil
+	}
+	key := sha256.Sum256([]byte(handle))
+	now := a.now()
+
+	a.mu.Lock()
+	expiredToCancel := a.sweepExpiredLocked(now)
+
+	entry, ok := a.entries[key]
+	if !ok || entry.Consumed {
+		a.mu.Unlock()
+		return authCheckResult{Outcome: authCheckInvalid}, expiredToCancel
+	}
+	if !now.Before(entry.ExpiresAt) {
+		cancelID := a.markTerminalLocked(key, entry, true)
+		a.mu.Unlock()
+		return authCheckResult{Outcome: authCheckExpired, CancelEventID: cancelID}, expiredToCancel
+	}
+
+	var pollEventID string
+	if entry.Status == OOBStatusPending && pollFn != nil && !entry.PollInFlight {
+		if entry.LastPollAt.IsZero() || pollInterval <= 0 || !now.Before(entry.LastPollAt.Add(pollInterval)) {
+			entry.LastPollAt = now
+			entry.PollInFlight = true
+			pollEventID = entry.EventID
+		}
+	}
+	a.mu.Unlock()
+
+	if pollEventID != "" {
+		polled, err := pollFn(pollEventID)
+		a.mu.Lock()
+		if cur, exists := a.entries[key]; exists {
+			cur.PollInFlight = false
+			if err == nil && polled.Status != OOBStatusPending && cur.Status == OOBStatusPending && !cur.Consumed {
+				cur.Status = polled.Status
+				if polled.Status == OOBStatusReplied {
+					cur.ReplyOTP = polled.Text
+				}
+			}
+		}
+		a.mu.Unlock()
+	}
+
+	now = a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	entry, ok = a.entries[key]
+	if !ok || entry.Consumed {
+		return authCheckResult{Outcome: authCheckInvalid}, expiredToCancel
+	}
+	if !now.Before(entry.ExpiresAt) {
+		cancelID := a.markTerminalLocked(key, entry, true)
+		return authCheckResult{Outcome: authCheckExpired, CancelEventID: cancelID}, expiredToCancel
+	}
+
+	switch entry.Status {
+	case OOBStatusPending:
+		return authCheckResult{Outcome: authCheckPending}, expiredToCancel
+
+	case OOBStatusApproved:
+		if entry.Mode != OOBModeApproval {
+			cancelID := a.markTerminalLocked(key, entry, true)
+			return authCheckResult{Outcome: authCheckDenied, CancelEventID: cancelID}, expiredToCancel
+		}
+		res := authCheckResult{
+			Outcome:      authCheckApproved,
+			CredentialID: entry.CredentialID,
+			Hashes:       entry.Hashes,
+			HashAlgoOID:  entry.HashAlgoOID,
+			SADTTL:       entry.SADTTL,
+		}
+		a.markTerminalLocked(key, entry, false)
+		return res, expiredToCancel
+
+	case OOBStatusReplied:
+		if entry.Mode != OOBModeReply {
+			cancelID := a.markTerminalLocked(key, entry, true)
+			return authCheckResult{Outcome: authCheckDenied, CancelEventID: cancelID}, expiredToCancel
+		}
+		otp, valid := normalizeOOBReplyOTP(entry.ReplyOTP)
+		if !valid {
+			cancelID := a.markTerminalLocked(key, entry, true)
+			return authCheckResult{Outcome: authCheckInvalidOTP, CancelEventID: cancelID}, expiredToCancel
+		}
+		res := authCheckResult{
+			Outcome:      authCheckApproved,
+			CredentialID: entry.CredentialID,
+			Hashes:       entry.Hashes,
+			HashAlgoOID:  entry.HashAlgoOID,
+			SADTTL:       entry.SADTTL,
+			OTP:          otp,
+		}
+		a.markTerminalLocked(key, entry, false)
+		return res, expiredToCancel
+
+	case OOBStatusExpired:
+		cancelID := a.markTerminalLocked(key, entry, true)
+		return authCheckResult{Outcome: authCheckExpired, CancelEventID: cancelID}, expiredToCancel
+
+	default:
+		// OOBStatusDenied, OOBStatusCanceled, or any unknown state.
+		cancelID := a.markTerminalLocked(key, entry, true)
+		return authCheckResult{Outcome: authCheckDenied, CancelEventID: cancelID}, expiredToCancel
+	}
+}
+
+func (a *authHandleStore) markTerminalLocked(key [32]byte, entry *authHandleEntry, wantCancel bool) string {
+	entry.Consumed = true
+	entry.ReplyOTP = ""
+	if entry.EventID != "" {
+		delete(a.byEventID, entry.EventID)
+	}
+	var cancelID string
+	if wantCancel && !entry.Withdrawn && entry.EventID != "" {
+		entry.Withdrawn = true
+		cancelID = entry.EventID
+	}
+	// Delete immediately so expired/used handles cannot accumulate in memory.
+	delete(a.entries, key)
+	return cancelID
+}
+
+func (a *authHandleStore) sweepExpired() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sweepExpiredLocked(a.now())
+}
+
+func (a *authHandleStore) sweepExpiredLocked(now time.Time) []string {
+	var toCancel []string
+	for k, e := range a.entries {
+		if !now.Before(e.ExpiresAt) {
+			if id := a.markTerminalLocked(k, e, true); id != "" {
+				toCancel = append(toCancel, id)
+			}
+		}
+	}
+	return toCancel
+}
+
+func (a *authHandleStore) cancelAllPending() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var toCancel []string
+	for k, e := range a.entries {
+		if !e.Consumed && e.Status == OOBStatusPending {
+			if id := a.markTerminalLocked(k, e, true); id != "" {
+				toCancel = append(toCancel, id)
+			}
+		} else {
+			a.markTerminalLocked(k, e, false)
+		}
+	}
+	return toCancel
+}
+
+// normalizeOOBReplyOTP cleans spaces from a typed push-notification OTP reply
+// and enforces strictly 6 or 8 ASCII digits (Aruba OTP format).
+func normalizeOOBReplyOTP(raw string) (string, bool) {
+	cleaned := strings.ReplaceAll(strings.TrimSpace(raw), " ", "")
+	if (len(cleaned) != 6 && len(cleaned) != 8) || strings.Trim(cleaned, "0123456789") != "" {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func shortHashFingerprint(digest []byte) string {
+	h := hex.EncodeToString(digest)
+	if len(h) <= 16 {
+		return h
+	}
+	return h[:8] + "…" + h[len(h)-8:]
+}
+
+func sanitizeNotificationText(s string, maxRunes int) string {
+	var b strings.Builder
+	prevSpace := false
+	count := 0
+	for _, r := range strings.TrimSpace(s) {
+		if r < 32 || r == 127 || (r >= 0x80 && r < 0xa0) {
+			r = ' '
+		}
+		if r == ' ' {
+			if prevSpace {
+				continue
+			}
+			prevSpace = true
+		} else {
+			prevSpace = false
+		}
+		if count >= maxRunes {
+			b.WriteRune('…')
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// formatOOBPrompt builds a clear, bounded push notification body describing the
+// CSC signing request without ever including secrets or raw document content.
+func formatOOBPrompt(profileName string, hashes [][]byte, description string, mode OOBApprovalMode) string {
+	var b strings.Builder
+	if len(hashes) == 1 {
+		b.WriteString("Richiesta firma remota (1 impronta)\n")
+	} else {
+		b.WriteString("Richiesta firma remota (")
+		b.WriteString(itoaSimple(len(hashes)))
+		b.WriteString(" impronte)\n")
+	}
+	b.WriteString("Profilo: ")
+	b.WriteString(sanitizeNotificationText(profileName, 64))
+	if desc := sanitizeNotificationText(description, 200); desc != "" {
+		b.WriteString("\nDescrizione: ")
+		b.WriteString(desc)
+	}
+	b.WriteString("\nSHA-256: ")
+	shown := len(hashes)
+	if shown > 3 {
+		shown = 3
+	}
+	for i := 0; i < shown; i++ {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(shortHashFingerprint(hashes[i]))
+	}
+	if len(hashes) > shown {
+		b.WriteString(" (+")
+		b.WriteString(itoaSimple(len(hashes) - shown))
+		b.WriteString(" altre)")
+	}
+	if mode == OOBModeReply {
+		b.WriteString("\nRispondi con il codice OTP Aruba (6 o 8 cifre) per autorizzare.")
+	} else {
+		b.WriteString("\nTocca Approva o Rifiuta per autorizzare la firma.")
+	}
+	return b.String()
+}
+
+func itoaSimple(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var digits [20]byte
+	i := len(digits)
+	for n > 0 {
+		i--
+		digits[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(digits[i:])
 }
 
 // authTokenStore holds the static/generated Bearer token (also acting as OAuth2

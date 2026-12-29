@@ -247,7 +247,7 @@ func (c *CLI) profileCommand() *cobra.Command {
 			return c.emit(cfg)
 		}
 		if len(cfg.Profiles) == 0 {
-			return c.hintEmpty("nessun profilo; per crearne uno: aruba-sign profile add NOME --store 1password|keychain|none")
+			return c.hintEmpty("nessun profilo; per crearne uno: aruba-sign profile add NOME --store 1password|keychain|env|none")
 		}
 		var rows [][]string
 		for _, name := range slices.Sorted(maps.Keys(cfg.Profiles)) {
@@ -321,11 +321,23 @@ func (c *CLI) profileCommand() *cobra.Command {
 			if p.Account == "" || p.Vault == "" || p.Item == "" {
 				return fail(2, "profile", "specificare --account, --vault e --item")
 			}
+		} else if p.Store == "env" {
+			if p.UsernameEnv == "" {
+				p.UsernameEnv = "ARUBA_USERNAME"
+			}
+			if p.PasswordEnv == "" {
+				p.PasswordEnv = "ARUBA_PASSWORD"
+			}
+			if !validEnvVarName(p.UsernameEnv) || !validEnvVarName(p.PasswordEnv) || (p.OTPUriEnv != "" && !validEnvVarName(p.OTPUriEnv)) {
+				return fail(2, "profile", "specificare nomi validi di variabili d'ambiente per --username-env, --password-env e --otp-uri-env (mai i valori segreti)")
+			}
+			// Clear 1Password default field names so the saved profile stays clean.
+			p.UsernameField, p.PasswordField = "", ""
 		} else if p.Store == "none" {
 			// A public TSA, or a server profile whose credentials arrive
 			// with each invocation through --credentials-fd.
 		} else {
-			return fail(2, "store", "valore non valido per --store: usare 1password, keychain, oppure none (TSA pubblica o profilo server senza segreti)")
+			return fail(2, "store", "valore non valido per --store: usare 1password, keychain, env, oppure none (TSA pubblica o profilo server senza segreti)")
 		}
 		cfg.Profiles[name] = p
 		if cfg.Default == "" {
@@ -340,13 +352,16 @@ func (c *CLI) profileCommand() *cobra.Command {
 		return c.say("Profilo configurato: " + name)
 	}}
 	f := add.Flags()
-	f.Var(choice(&p.Store, "1password", "1password|keychain|none"), "store", "dove stanno i segreti (none per TSA pubblica o profilo server)")
+	f.Var(choice(&p.Store, "1password", "1password|keychain|env|none"), "store", "dove stanno i segreti (env per container headless, none per TSA pubblica o profilo server)")
 	f.StringVar(&p.Account, "account", "", "account 1Password")
 	f.StringVar(&p.Vault, "vault", "", "vault 1Password")
 	f.StringVar(&p.Item, "item", "", "item 1Password")
 	f.StringVar(&p.UsernameField, "username-field", "username", "campo username")
 	f.StringVar(&p.PasswordField, "password-field", "password", "campo password")
 	f.StringVar(&p.OTPField, "otp-field", "", "campo OTP opzionale")
+	f.StringVar(&p.UsernameEnv, "username-env", "", "nome variabile d'ambiente username per --store env (default ARUBA_USERNAME)")
+	f.StringVar(&p.PasswordEnv, "password-env", "", "nome variabile d'ambiente password per --store env (default ARUBA_PASSWORD)")
+	f.StringVar(&p.OTPUriEnv, "otp-uri-env", "", "nome variabile d'ambiente URI otpauth://totp opzionale per --store env")
 	f.UintVar(&p.OTPPeriod, "otp-period", 30, "periodo TOTP in secondi (per evitare finestre in scadenza)")
 	f.StringVar(&p.Domain, "domain", "firma", "dominio firma")
 	f.StringVar(&p.Certificate, "certificate", "", "ID o fingerprint SHA256 certificato")

@@ -1,0 +1,13 @@
+.git
+.github
+bin/
+dist/
+test-output/
+research/
+profiles.local.json
+*.p7m
+*.tsr
+*.tsd
+*.pem
+*.key
+aruba_probe.py

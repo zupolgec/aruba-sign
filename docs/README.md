@@ -311,34 +311,107 @@ Prevede prima un dry-run nello stesso formato, poi la firma dei soli file indica
 dall'utente, senza segreti nei comandi e senza alcun nuovo tentativo automatico
 dopo una firma reale non riuscita. Va aggiornata se cambiano comandi o codici di uscita.
 
-## Bridge locale CSC API v2
+## Bridge CSC API v2 (locale e self-hosted su Coolify)
 
-`aruba-sign csc serve` espone su loopback (`127.0.0.1` o `::1`) un server locale
-conforme a **Cloud Signature Consortium (CSC) API v2.0.0.0** (ETSI TS 119 432),
-appoggiato a `SOAPClient.SignHash` di Aruba ARSS: al servizio remoto arriva solo
-l'impronta SHA-256 da firmare.
+`aruba-sign csc serve` espone un server conforme a **Cloud Signature Consortium
+(CSC) API v2.0.0.0** (ETSI TS 119 432), appoggiato a `SOAPClient.SignHash` di
+Aruba ARSS: al servizio remoto arriva solo l'impronta SHA-256 da firmare.
+
+Di default ascolta **solo su loopback** (`127.0.0.1` o `::1`) con **HTTPS attivo**
+(`--tls=true`, CA effimera + leaf separato compatibile con `rustls-webpki` /
+Darkline 1.9+).
 
 ```sh
-# Avvio su loopback con Bearer token effimero generato automaticamente
+# Avvio su loopback con HTTPS effimero e Bearer token generato automaticamente
 aruba-sign csc serve --profile personale
 
-# HTTPS locale con certificato ECDSA effimero esportato per client che richiedono TLS
-aruba-sign csc serve --profile personale --tls --tls-cert-out /tmp/csc-tls.pem --listen 127.0.0.1:8443
+# Esporta la CA effimera in un percorso fisso per configurarla nel client
+aruba-sign csc serve --profile personale --tls-cert-out /tmp/csc-ca.pem --listen 127.0.0.1:8443
 
 # Token fornito da descriptor privato >= 3 (mai in argv, mai stampato)
 aruba-sign csc serve --token-fd 3 3< token.txt
 ```
 
 Endpoint esposti:
-- `POST /csc/v2/info` — discovery (`specs: "2.0.0.0"`, `authType`, `oauth2`, `methods`, `signAlgorithms`).
+- `GET /healthz` — healthcheck minimale non autenticato (`200 OK`, `ok`), senza dati interni.
+- `POST /csc/v2/info` — discovery (`specs: "2.0.0.0"`, `authType`, `oauth2`, `methods`, `signAlgorithms`; include `credentials/authorizeCheck` quando l'approvazione OOB è attiva).
 - `POST /oauth2/token` — OAuth 2.0 `grant_type=client_credentials` (Basic auth o form) per ottenere un Bearer token temporaneo.
 - `POST /csc/v2/credentials/list` — profili di firma configurati come `credentialID` (esclude i profili `--store none`).
-- `POST /csc/v2/credentials/info` — certificato X.509 e catena AIA dalla cache in memoria (`--cert-cache-ttl`, default `1h`) **senza consumare OTP**; `SCAL: "2"`, `key.algo`, `key.len`, `auth.mode`.
-- `POST /csc/v2/credentials/authorize` — emette un **SAD** monouso con scadenza breve (`--sad-ttl`, default `60s`) legato esattamente a `credentialID` + `hashes[]` + `numSignatures`; supporta `hashes`/`hash`, `hashAlgorithmOID`/`hashAlgo`, `authData`/`OTP` e `--otp-mode any|auto|explicit`.
+- `POST /csc/v2/credentials/info` — certificato X.509 e catena AIA dalla cache in memoria (`--cert-cache-ttl`, default `1h`) **senza consumare OTP**; `SCAL: "2"`, `key.algo`, `key.len`, `auth` (con oggetto `ChallengeResponseOOB` quando l'approvazione OOB è attiva).
+- `POST /csc/v2/credentials/authorize` — emette un **SAD** monouso SCAL2 con scadenza breve (`--sad-ttl`, default `60s`) legato esattamente a `credentialID` + `hashes[]` + `numSignatures`; quando l'approvazione OOB è attiva risponde **`HTTP 202 Accepted`** con `{"handle": "..."}`.
+- `POST /csc/v2/credentials/authorizeCheck` — polling client CSC v2.0 (compatibile con Darkline `v1.9.1+`) sull'`handle` pendente (`HTTP 202` finché in attesa, `HTTP 200` con `{"SAD", "expiresIn"}` al consumo atomico monouso dopo l'approvazione, `403 access_denied` se rifiutato o OTP errato, `400 invalid_request` se scaduto o già usato).
 - `POST /csc/v2/signatures/signHash` — verifica e consuma atomicamente il SAD, protegge la finestra TOTP (errore Aruba `0004`), apre una sessione ARSS, firma gli hash con `SignHash`, verifica localmente ogni firma contro la chiave pubblica e restituisce le firme base64. Nessun retry automatico dopo l'invio.
 
-Il server rifiuta qualsiasi bind non-loopback (`0.0.0.0`, `::`, interfacce LAN) e
-richiede autenticazione Bearer su tutti gli endpoint operativi.
+### Approvazione push OOB con Sidetone (`sidetone.page`)
+
+`csc serve` integra un client HTTP puro in Go per **Sidetone** (nessuna dipendenza
+dal binario esterno `sidetone`, compatibile con container `FROM scratch`). Supporta
+sia token servizio webhook (`whk_...`) sia token agente (`hark_...`), passati
+esclusivamente tramite `--sidetone-token-env` o `--sidetone-token-fd`:
+
+- **Modalità 1 — Approval 1-tap (`--sidetone-mode approval`):** la notifica su iPhone
+  mostra profilo, numero di impronte, fingerprint SHA-256 abbreviati ed eventuale
+  `description`; l'utente tocca Approva/Rifiuta e il server genera l'auto-OTP **solo
+  dopo l'approvazione esplicita**.
+- **Modalità 2 — OTP in risposta (`--sidetone-mode reply`):** l'utente risponde alla
+  notifica Sidetone inserendo il codice OTP Aruba (6 o 8 cifre); **nessun seed TOTP
+  è richiesto sul server**.
+- **Polling e Webhook:** il polling sull'`eventId` Sidetone funziona ovunque (anche in
+  locale sul Mac senza porte esposte). Su deploy HTTPS pubblici con token `whk_...`,
+  `--sidetone-webhook` registra anche `POST <public-url>/csc/v2/oob/sidetone/callback`
+  protetto da `Authorization: Bearer <secret>` confrontato in constant-time
+  (segreto generato automaticamente in memoria oppure via
+  `--sidetone-callback-secret-env` / `--sidetone-callback-secret-fd`). Su scadenza,
+  errore o spegnimento del server le notifiche pendenti vengono annullate/ritirate.
+
+### Deploy self-hosted su Coolify (`Dockerfile` `FROM scratch`)
+
+Il repository include un `Dockerfile` multi-stage minimale (`golang:1.27-alpine` →
+**`FROM scratch`**, binario statico `CGO_ENABLED=0`, soli `ca-certificates.crt`,
+utente non-root `65532:65532`, ~12 MB finali, `HEALTHCHECK` nativo tramite
+`aruba-sign csc healthcheck`).
+
+Senza `--allow-non-loopback`, il server rifiuta sempre qualsiasi bind non-loopback.
+Dietro un reverse proxy TLS (Coolify/Traefik) si abilita in modo esplicito:
+
+- `--allow-non-loopback --listen 0.0.0.0:8080 --tls=false --public-url https://sign.example.com`
+  (richiede sempre `--token-env` o `--token-fd` e `--public-url https://...`).
+- Credenziali headless senza Keychain né `profiles.json` nell'immagine: usare
+  `--env-profile personale` (che legge `ARUBA_USERNAME`, `ARUBA_PASSWORD` e
+  l'opzionale `ARUBA_OTP_URI` dalle variabili d'ambiente del container) oppure
+  montare un `profiles.json` con `--store env` (`username_env`, `password_env`,
+  `otp_uri_env`, solo nomi di variabili). Impostare `--state-dir /tmp` per i file
+  di lock e finestra OTP.
+
+Esempio di comando su Coolify (Dockerfile build, porta esposta `8080`, healthcheck
+HTTP `/healthz`, dominio HTTPS `https://sign.example.com`):
+
+```sh
+# Modalità 1: 1-tap Approval su Sidetone + auto-OTP lato server
+# Env Coolify (Secret): ARUBA_CSC_TOKEN, ARUBA_USERNAME, ARUBA_PASSWORD,
+#                       ARUBA_OTP_URI, SIDETONE_TOKEN (whk_...)
+/aruba-sign csc serve \
+  --allow-non-loopback --listen 0.0.0.0:8080 --tls=false \
+  --public-url https://sign.example.com \
+  --token-env ARUBA_CSC_TOKEN \
+  --env-profile personale --state-dir /tmp \
+  --sidetone-mode approval --sidetone-token-env SIDETONE_TOKEN --sidetone-webhook
+
+# Modalità 2: OTP Aruba nella risposta Sidetone (nessun ARUBA_OTP_URI sul server)
+# Env Coolify (Secret): ARUBA_CSC_TOKEN, ARUBA_USERNAME, ARUBA_PASSWORD, SIDETONE_TOKEN
+/aruba-sign csc serve \
+  --allow-non-loopback --listen 0.0.0.0:8080 --tls=false \
+  --public-url https://sign.example.com \
+  --token-env ARUBA_CSC_TOKEN \
+  --env-profile personale --state-dir /tmp \
+  --sidetone-mode reply --sidetone-token-env SIDETONE_TOKEN --sidetone-webhook
+```
+
+Su **Darkline** (Mac, desktop o iOS, `v1.9.1+`), configurare il provider CSC con URL
+`https://sign.example.com`, autenticazione Bearer (`ARUBA_CSC_TOKEN`) oppure OAuth2
+`client_credentials` (`client_id`: `aruba-sign`, `client_secret`: `ARUBA_CSC_TOKEN`)
+e credenziale `personale`: alla firma Darkline riceve `HTTP 202`, attende il tocco
+su Sidetone tramite `credentials/authorizeCheck` e conclude la firma PAdES.
 
 ### Prova con un client CSC indipendente (`pyHanko`)
 
