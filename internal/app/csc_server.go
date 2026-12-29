@@ -819,7 +819,7 @@ func (s *CSCServer) handleCredentialsAuthorize(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	sad, expiresIn, err := s.sads.issue(req.CredentialID, hashes, hashAlgoOID, otp, ttl)
+	sad, expiresIn, err := s.sads.issue(req.CredentialID, hashes, hashAlgoOID, otp, "", ttl)
 	if err != nil {
 		writeCSCError(w, http.StatusInternalServerError, "server_error", "impossibile emettere SAD")
 		return
@@ -871,7 +871,7 @@ func (s *CSCServer) handleCredentialsAuthorizeCheck(w http.ResponseWriter, r *ht
 		w.Header().Set("Retry-After", "1")
 		writeCSCJSON(w, http.StatusAccepted, cscAuthorizePendingResponse{Handle: handle})
 	case authCheckApproved:
-		sad, expiresIn, err := s.sads.issue(res.CredentialID, res.Hashes, res.HashAlgoOID, res.OTP, res.SADTTL)
+		sad, expiresIn, err := s.sads.issue(res.CredentialID, res.Hashes, res.HashAlgoOID, res.OTP, res.Password, res.SADTTL)
 		if err != nil {
 			writeCSCError(w, http.StatusInternalServerError, "server_error", "impossibile emettere SAD")
 			return
@@ -977,13 +977,13 @@ func (s *CSCServer) handleSignHash(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Atomically verify SCAL2 binding and mark the SAD consumed BEFORE contacting Aruba.
-	explicitOTP, err := s.sads.consume(req.SAD, req.CredentialID, hashes, hashAlgoOID)
+	explicitOTP, explicitPassword, err := s.sads.consume(req.SAD, req.CredentialID, hashes, hashAlgoOID)
 	if err != nil {
 		writeCSCError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 
-	sigs, err := s.signHashesRemote(r.Context(), req.CredentialID, profile, cached, hashes, explicitOTP)
+	sigs, err := s.signHashesRemote(r.Context(), req.CredentialID, profile, cached, hashes, explicitOTP, explicitPassword)
 	if err != nil {
 		s.writeUpstreamError(w, err)
 		return
@@ -995,7 +995,7 @@ func (s *CSCServer) handleSignHash(w http.ResponseWriter, r *http.Request) {
 	writeCSCJSON(w, http.StatusOK, cscSignHashResponse{Signatures: encoded})
 }
 
-func (s *CSCServer) signHashesRemote(ctx context.Context, profileName string, profile Profile, cached CachedCertificate, hashes [][]byte, explicitOTP string) ([][]byte, error) {
+func (s *CSCServer) signHashesRemote(ctx context.Context, profileName string, profile Profile, cached CachedCertificate, hashes [][]byte, explicitOTP, explicitPassword string) ([][]byte, error) {
 	// Serialize concurrent signing requests for the same profile in-process, then
 	// acquire the cross-process profile lock so CLI invocations cannot collide.
 	pmu := s.profileMutex(profileName)
@@ -1038,6 +1038,12 @@ func (s *CSCServer) signHashesRemote(ctx context.Context, profileName string, pr
 	creds, err := s.loadProfileCredentials(ctx, profileName, profile)
 	if err != nil {
 		return nil, err
+	}
+	if explicitPassword != "" {
+		creds.Password = explicitPassword
+	}
+	if creds.Password == "" {
+		return nil, fail(3, "vault", "password Aruba mancante: confermare la firma tramite Passkey o inserimento manuale su /oob")
 	}
 
 	otp := explicitOTP
@@ -1111,11 +1117,23 @@ func (s *CSCServer) lookupProfile(name string) (Profile, bool, error) {
 }
 
 func (s *CSCServer) getCertificate(ctx context.Context, name string, profile Profile) (CachedCertificate, error) {
+	// Zero-knowledge vault users store ONLY their public X.509 certificate + AIA
+	// chain from enrollment time (no Aruba password stored on server).
+	if profile.Store == "vault" && s.cfg.Vault != nil {
+		if u, ok := s.cfg.Vault.GetUser(name); ok && u.CachedCertDER != "" {
+			if cached, err := cachedCertificateFromVault(u); err == nil {
+				return cached, nil
+			}
+		}
+	}
 	cacheKey := name + "|" + profile.Endpoint + "|" + profile.Certificate
 	return s.certCache.Get(ctx, cacheKey, func(ctx context.Context) (Certificate, []*x509.Certificate, error) {
 		creds, err := s.loadProfileCredentials(ctx, name, profile)
 		if err != nil {
 			return Certificate{}, nil, err
+		}
+		if creds.Password == "" {
+			return Certificate{}, nil, fail(3, "vault", "certificato pubblico non presente in cache e password Aruba non memorizzata sul server")
 		}
 		client, err := s.cli.soap(profile.Endpoint)
 		if err != nil {
@@ -1132,6 +1150,35 @@ func (s *CSCServer) getCertificate(ctx context.Context, name string, profile Pro
 		chain := issuerChain(ctx, cert.Cert, &pool, s.cli.fetcher())
 		return cert, chain, nil
 	})
+}
+
+func cachedCertificateFromVault(u *VaultUser) (CachedCertificate, error) {
+	leafDER, err := base64.StdEncoding.DecodeString(u.CachedCertDER)
+	if err != nil {
+		return CachedCertificate{}, err
+	}
+	leaf, err := x509.ParseCertificate(leafDER)
+	if err != nil {
+		return CachedCertificate{}, err
+	}
+	chain := make([]*x509.Certificate, 0, max(1, len(u.CachedChainDER)))
+	for _, raw := range u.CachedChainDER {
+		b, err := base64.StdEncoding.DecodeString(raw)
+		if err != nil {
+			continue
+		}
+		if c, err := x509.ParseCertificate(b); err == nil {
+			chain = append(chain, c)
+		}
+	}
+	if len(chain) == 0 {
+		chain = []*x509.Certificate{leaf}
+	}
+	return CachedCertificate{
+		CertID: u.CachedCertID,
+		Cert:   leaf,
+		Chain:  chain,
+	}, nil
 }
 
 func (s *CSCServer) ensureAutoOTPAvailable(ctx context.Context, profile Profile) error {

@@ -388,6 +388,7 @@ type sadEntry struct {
 	HashAlgoOID   string
 	NumSignatures int
 	OTP           string
+	Password      string // ephemeral per-signature Aruba password from Passkey PRF; wiped on consume/expiry
 	ExpiresAt     time.Time
 	Consumed      bool
 }
@@ -408,7 +409,7 @@ func newSADStore(now func() time.Time) *sadStore {
 	}
 }
 
-func (s *sadStore) issue(credID string, hashes [][]byte, hashAlgoOID, otp string, ttl time.Duration) (string, int, error) {
+func (s *sadStore) issue(credID string, hashes [][]byte, hashAlgoOID, otp, password string, ttl time.Duration) (string, int, error) {
 	token, err := randomSecretToken()
 	if err != nil {
 		return "", 0, err
@@ -430,6 +431,7 @@ func (s *sadStore) issue(credID string, hashes [][]byte, hashAlgoOID, otp string
 		HashAlgoOID:   hashAlgoOID,
 		NumSignatures: len(copied),
 		OTP:           otp,
+		Password:      password,
 		ExpiresAt:     exp,
 	}
 	return token, int(ttl.Seconds()), nil
@@ -446,9 +448,9 @@ var (
 
 // consume verifies every SCAL2 binding and atomically marks the SAD as used so
 // concurrent replays can never invoke Aruba SignHash twice.
-func (s *sadStore) consume(token, credID string, hashes [][]byte, hashAlgoOID string) (otp string, err error) {
+func (s *sadStore) consume(token, credID string, hashes [][]byte, hashAlgoOID string) (otp, password string, err error) {
 	if token == "" {
-		return "", errSADInvalid
+		return "", "", errSADInvalid
 	}
 	key := sha256.Sum256([]byte(token))
 	now := s.now()
@@ -459,34 +461,38 @@ func (s *sadStore) consume(token, credID string, hashes [][]byte, hashAlgoOID st
 
 	entry, ok := s.entries[key]
 	if !ok {
-		return "", errSADInvalid
+		return "", "", errSADInvalid
 	}
 	if entry.Consumed {
-		return "", errSADConsumed
+		return "", "", errSADConsumed
 	}
 	if !now.Before(entry.ExpiresAt) {
+		entry.OTP = ""
+		entry.Password = ""
 		delete(s.entries, key)
-		return "", errSADExpired
+		return "", "", errSADExpired
 	}
 	if entry.CredentialID != credID {
-		return "", errSADCredMismatch
+		return "", "", errSADCredMismatch
 	}
 	if hashAlgoOID != "" && entry.HashAlgoOID != "" && hashAlgoOID != entry.HashAlgoOID {
-		return "", errSADAlgoMismatch
+		return "", "", errSADAlgoMismatch
 	}
 	if len(entry.Hashes) != len(hashes) {
-		return "", errSADHashMismatch
+		return "", "", errSADHashMismatch
 	}
 	for i := range entry.Hashes {
 		if !bytes.Equal(entry.Hashes[i], hashes[i]) {
-			return "", errSADHashMismatch
+			return "", "", errSADHashMismatch
 		}
 	}
 
 	entry.Consumed = true
 	otp = entry.OTP
+	password = entry.Password
 	entry.OTP = ""
-	return otp, nil
+	entry.Password = ""
+	return otp, password, nil
 }
 
 func (s *sadStore) pruneLocked(now time.Time) {
@@ -495,6 +501,7 @@ func (s *sadStore) pruneLocked(now time.Time) {
 		// a clear "already used" error; purge once expired.
 		if !now.Before(e.ExpiresAt) {
 			e.OTP = ""
+			e.Password = ""
 			delete(s.entries, k)
 		}
 	}
@@ -519,6 +526,7 @@ type authHandleEntry struct {
 	PollInFlight  bool
 	Status        OOBStatusKind
 	ReplyOTP      string
+	ReplyPassword string // ephemeral per-signature Aruba password decrypted by Passkey PRF; wiped on consume/expiry
 	Consumed      bool
 	Withdrawn     bool
 }
@@ -541,6 +549,7 @@ type authCheckResult struct {
 	HashAlgoOID   string
 	SADTTL        time.Duration
 	OTP           string
+	Password      string
 	CancelEventID string
 }
 
@@ -627,10 +636,11 @@ func (a *authHandleStore) peekByTx(txToken string) (*authHandleEntry, bool) {
 	}
 	cp := *entry
 	cp.ReplyOTP = ""
+	cp.ReplyPassword = ""
 	return &cp, true
 }
 
-func (a *authHandleStore) approveByTx(txToken, otp string) (eventID, credID string, ok bool) {
+func (a *authHandleStore) approveByTx(txToken, otp, password string) (eventID, credID string, ok bool) {
 	if txToken == "" || otp == "" {
 		return "", "", false
 	}
@@ -648,6 +658,7 @@ func (a *authHandleStore) approveByTx(txToken, otp string) (eventID, credID stri
 	}
 	entry.Status = OOBStatusReplied
 	entry.ReplyOTP = otp
+	entry.ReplyPassword = password
 	delete(a.byTxHash, txHash)
 	if !entry.Withdrawn && entry.EventID != "" {
 		entry.Withdrawn = true
@@ -674,6 +685,7 @@ func (a *authHandleStore) denyByTx(txToken string) (eventID, credID string, ok b
 	}
 	entry.Status = OOBStatusDenied
 	entry.ReplyOTP = ""
+	entry.ReplyPassword = ""
 	delete(a.byTxHash, txHash)
 	if !entry.Withdrawn && entry.EventID != "" {
 		entry.Withdrawn = true
@@ -812,6 +824,7 @@ func (a *authHandleStore) checkAndConsume(handle, scopedCredID string, pollFn fu
 			HashAlgoOID:  entry.HashAlgoOID,
 			SADTTL:       entry.SADTTL,
 			OTP:          otp,
+			Password:     entry.ReplyPassword,
 		}
 		a.markTerminalLocked(key, entry, false)
 		return res, expiredToCancel
@@ -835,6 +848,7 @@ type oobCancelItem struct {
 func (a *authHandleStore) markTerminalLocked(key [32]byte, entry *authHandleEntry, wantCancel bool) oobCancelItem {
 	entry.Consumed = true
 	entry.ReplyOTP = ""
+	entry.ReplyPassword = ""
 	if entry.EventID != "" {
 		delete(a.byEventID, entry.EventID)
 	}

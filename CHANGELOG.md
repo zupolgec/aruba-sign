@@ -26,10 +26,12 @@ Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
   multi-stage minimale `FROM scratch` (`CGO_ENABLED=0`, `USER 65532:65532`).
 - Modalità multi-utente cifrata (`--vault-dir` / `ARUBA_CSC_VAULT_DIR`, AES-256-GCM
   su `/data/vault.json` con `ARUBA_CSC_VAULT_KEY`, pannello `/admin` protetto da
-  `ARUBA_CSC_ADMIN_TOKEN`, link di registrazione monouso `/enroll/<token>` con verifica
-  Aruba `listCert`, token Darkline isolati per singolo `credentialID`) e approvazione
-  **Passkey WebAuthn PRF** (`/oob/<tx>` + WebCrypto TOTP lato browser, così il seed
-  `otpauth://totp/...` non è mai noto in chiaro al server).
+  `ARUBA_CSC_ADMIN_TOKEN`, link di registrazione monouso `/enroll/<token>` con cache
+  del certificato pubblico X.509 + catena AIA, token Darkline isolati per singolo
+  `credentialID`) e approvazione **Passkey WebAuthn PRF** (`/oob/<tx>` + WebCrypto
+  TOTP lato browser, compatibile anche con l'estensione Passkey 1Password): cifra
+  lato client **sia la password Aruba sia il seed `otpauth://totp/...`**, così il
+  server non conserva mai a riposo né la password né il seed TOTP.
 
 ## [0.6.2] - 2026-12-29
 

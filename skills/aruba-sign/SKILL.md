@@ -139,8 +139,8 @@ Other operations:
   `--token-env`/`--token-fd` (or `--vault-dir`), and `--public-url https://...` (when
   `--tls=false`); headless containers can use `--store env` profiles, `--env-profile NAME`
   or `--vault-dir /data` (multi-user AES-256-GCM encrypted vault with `/admin`, one-time
-  `/enroll/<token>` and client-side Passkey WebAuthn PRF `/oob/<tx>` so plaintext TOTP
-  seeds never reach the server) with `--state-dir /tmp`. Only start `csc serve` when the
+  `/enroll/<token>` and client-side Passkey WebAuthn PRF `/oob/<tx>` encrypting both the
+  Aruba password and TOTP seed so neither is persisted on the server) with `--state-dir /tmp`. Only start `csc serve` when the
   user explicitly asks to expose a CSC bridge.
 
 ## Verifying and inspecting (local, no signing)

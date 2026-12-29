@@ -48,15 +48,20 @@ type VaultToken struct {
 }
 
 // VaultUser represents one Aruba remote signer enrolled in the multi-user CSC
-// bridge. Plaintext TOTP seeds are never stored here.
+// bridge. Plaintext TOTP seeds are never stored here; when Passkey PRF is
+// enrolled, ArubaPassword is also omitted (zero-knowledge at rest) and only
+// the public X.509 certificate chain is cached for credentials/info.
 type VaultUser struct {
 	CredentialID      string         `json:"credential_id"`
 	DisplayName       string         `json:"display_name,omitempty"`
 	ArubaUsername     string         `json:"aruba_username"`
-	ArubaPassword     string         `json:"aruba_password"`
+	ArubaPassword     string         `json:"aruba_password,omitempty"`
 	ArubaDomain       string         `json:"aruba_domain"`
 	ArubaEndpoint     string         `json:"aruba_endpoint"`
 	ArubaCertificate  string         `json:"aruba_certificate,omitempty"`
+	CachedCertID      string         `json:"cached_cert_id,omitempty"`
+	CachedCertDER     string         `json:"cached_cert_der,omitempty"`
+	CachedChainDER    []string       `json:"cached_chain_der,omitempty"`
 	SidetoneToken     string         `json:"sidetone_token,omitempty"`
 	SidetoneDeviceIDs []string       `json:"sidetone_device_ids,omitempty"`
 	Passkeys          []VaultPasskey `json:"passkeys,omitempty"`
@@ -67,16 +72,17 @@ type VaultUser struct {
 
 // VaultUserSummary is the redacted, secret-free view returned by admin APIs.
 type VaultUserSummary struct {
-	CredentialID      string               `json:"credential_id"`
-	DisplayName       string               `json:"display_name,omitempty"`
-	ArubaDomain       string               `json:"aruba_domain"`
-	ArubaCertificate  string               `json:"aruba_certificate,omitempty"`
-	HasCustomSidetone bool                 `json:"has_custom_sidetone"`
-	SidetoneDeviceIDs []string             `json:"sidetone_device_ids,omitempty"`
-	Passkeys          []VaultPasskeyPublic `json:"passkeys"`
-	Tokens            []VaultTokenPublic   `json:"tokens"`
-	CreatedAt         time.Time            `json:"created_at"`
-	UpdatedAt         time.Time            `json:"updated_at"`
+	CredentialID          string               `json:"credential_id"`
+	DisplayName           string               `json:"display_name,omitempty"`
+	ArubaDomain           string               `json:"aruba_domain"`
+	ArubaCertificate      string               `json:"aruba_certificate,omitempty"`
+	HasCustomSidetone     bool                 `json:"has_custom_sidetone"`
+	ZeroKnowledgePassword bool                 `json:"zero_knowledge_password"`
+	SidetoneDeviceIDs     []string             `json:"sidetone_device_ids,omitempty"`
+	Passkeys              []VaultPasskeyPublic `json:"passkeys"`
+	Tokens                []VaultTokenPublic   `json:"tokens"`
+	CreatedAt             time.Time            `json:"created_at"`
+	UpdatedAt             time.Time            `json:"updated_at"`
 }
 
 type VaultPasskeyPublic struct {
@@ -294,16 +300,17 @@ func summarizeVaultUser(u *VaultUser) VaultUserSummary {
 		toks[i] = VaultTokenPublic{ID: t.ID, Label: t.Label, CreatedAt: t.CreatedAt}
 	}
 	return VaultUserSummary{
-		CredentialID:      u.CredentialID,
-		DisplayName:       u.DisplayName,
-		ArubaDomain:       u.ArubaDomain,
-		ArubaCertificate:  u.ArubaCertificate,
-		HasCustomSidetone: u.SidetoneToken != "",
-		SidetoneDeviceIDs: slices.Clone(u.SidetoneDeviceIDs),
-		Passkeys:          pks,
-		Tokens:            toks,
-		CreatedAt:         u.CreatedAt,
-		UpdatedAt:         u.UpdatedAt,
+		CredentialID:          u.CredentialID,
+		DisplayName:           u.DisplayName,
+		ArubaDomain:           u.ArubaDomain,
+		ArubaCertificate:      u.ArubaCertificate,
+		HasCustomSidetone:     u.SidetoneToken != "",
+		ZeroKnowledgePassword: u.ArubaPassword == "" && len(u.Passkeys) > 0,
+		SidetoneDeviceIDs:     slices.Clone(u.SidetoneDeviceIDs),
+		Passkeys:              pks,
+		Tokens:                toks,
+		CreatedAt:             u.CreatedAt,
+		UpdatedAt:             u.UpdatedAt,
 	}
 }
 
@@ -328,6 +335,7 @@ func (v *VaultStore) GetUser(credID string) (*VaultUser, bool) {
 		return nil, false
 	}
 	cp := *u
+	cp.CachedChainDER = slices.Clone(u.CachedChainDER)
 	cp.SidetoneDeviceIDs = slices.Clone(u.SidetoneDeviceIDs)
 	cp.Passkeys = slices.Clone(u.Passkeys)
 	cp.Tokens = slices.Clone(u.Tokens)
@@ -430,8 +438,11 @@ func (v *VaultStore) CompleteNewUserEnrollment(inviteToken string, u VaultUser, 
 	if u.CredentialID == "" || strings.ContainsAny(u.CredentialID, "/\\\r\n ") {
 		return "", VaultUserSummary{}, errors.New("credential_id non valido")
 	}
-	if strings.TrimSpace(u.ArubaUsername) == "" || u.ArubaPassword == "" {
-		return "", VaultUserSummary{}, errors.New("username e password Aruba obbligatori")
+	if strings.TrimSpace(u.ArubaUsername) == "" {
+		return "", VaultUserSummary{}, errors.New("username Aruba obbligatorio")
+	}
+	if u.ArubaPassword == "" && len(u.Passkeys) == 0 {
+		return "", VaultUserSummary{}, errors.New("password Aruba obbligatoria senza Passkey")
 	}
 	if u.ArubaDomain == "" {
 		u.ArubaDomain = "firma"

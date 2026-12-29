@@ -415,14 +415,16 @@ Face ID**) senza mai conservare il seed TOTP in chiaro sul server:
    e generare un link invito monouso (`https://sign.example.com/enroll/<token>`, valido 15 min).
 3. Il firmatario apre il link su iPhone/Mac Safari, inserisce credenziali Aruba e
    l'URI `otpauth://totp/...`: il browser registra una **Passkey con estensione
-   WebAuthn PRF**, cifra l'URI in locale con AES-256-GCM e invia al server **solo
-   il blob cifrato** (il server verifica `listCert`, salva il profilo nel vault
-   cifrato e mostra una sola volta il Bearer token Darkline dedicato a quell'utente).
+   WebAuthn PRF** e cifra **sia la password Aruba sia il seed TOTP** in locale con
+   AES-256-GCM. Il server verifica una tantum `listCert` per salvare il solo
+   **certificato pubblico X.509 + catena AIA**, poi scarta la password e non salva
+   mai né la password né il seed sul disco (zero-knowledge a riposo).
 4. A ogni firma da Darkline (`HTTP 202` + `authorizeCheck`), la notifica Sidetone
    porta il link `https://sign.example.com/oob/<tx>`: un tocco apre Safari,
-   Face ID deriva la chiave PRF e decifra il seed solo in memoria del browser,
-   calcola l'OTP TOTP via WebCrypto (`HMAC-SHA256`) e invia al server **solo
-   l'OTP monouso** (con fallback manuale OTP o risposta Sidetone).
+   Face ID / 1Password Passkey deriva la chiave PRF, decifra in memoria password e
+   seed, calcola l'OTP TOTP via WebCrypto (`HMAC-SHA256`) e invia al server
+   credenziali effimere usate solo in RAM per quella singola firma (e azzerate
+   subito dopo `signHash`).
 
 In alternativa è sempre possibile passare gli stessi parametri come flag espliciti
 (`--public-url`, `--vault-dir`, `--vault-key-env`, `--admin-token-env`,

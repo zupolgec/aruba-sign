@@ -2,6 +2,7 @@ package app
 
 import (
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/base64"
 	"net/http"
 	"strings"
@@ -106,9 +107,11 @@ func (s *CSCServer) handleOOBData(w http.ResponseWriter, _ *http.Request, txToke
 	}
 	var passkeys []VaultPasskey
 	displayName := info.CredentialID
+	needsPassword := false
 	if s.cfg.Vault != nil {
 		if u, found := s.cfg.Vault.GetUser(info.CredentialID); found {
 			passkeys = u.Passkeys
+			needsPassword = u.ArubaPassword == ""
 			if u.DisplayName != "" {
 				displayName = u.DisplayName
 			}
@@ -125,6 +128,7 @@ func (s *CSCServer) handleOOBData(w http.ResponseWriter, _ *http.Request, txToke
 		"description":    info.Description,
 		"expires_at":     info.ExpiresAt.UTC().Format(time.RFC3339),
 		"status":         string(info.Status),
+		"needs_password": needsPassword,
 		"passkeys":       passkeys,
 	})
 }
@@ -132,7 +136,8 @@ func (s *CSCServer) handleOOBData(w http.ResponseWriter, _ *http.Request, txToke
 func (s *CSCServer) handleOOBApprove(w http.ResponseWriter, r *http.Request, txToken string) {
 	setWebSecurityHeaders(w)
 	var req struct {
-		OTP string `json:"otp"`
+		OTP      string `json:"otp"`
+		Password string `json:"password,omitempty"`
 	}
 	if err := decodeCSCJSON(w, r, false, &req); err != nil {
 		writeCSCError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -143,7 +148,7 @@ func (s *CSCServer) handleOOBApprove(w http.ResponseWriter, r *http.Request, txT
 		writeCSCError(w, http.StatusBadRequest, "invalid_request", "codice OTP non valido: attese 6 o 8 cifre numeriche")
 		return
 	}
-	eventID, credID, ok := s.handles.approveByTx(txToken, otp)
+	eventID, credID, ok := s.handles.approveByTx(txToken, otp, req.Password)
 	if !ok {
 		writeCSCError(w, http.StatusGone, "invalid_request", "richiesta non più pendente o scaduta")
 		return
@@ -286,7 +291,10 @@ func (s *CSCServer) handleEnrollComplete(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	// Verify Aruba credentials against listCert BEFORE saving (catches typos immediately, no OTP consumed).
+	// Verify Aruba credentials against listCert once at enrollment time, cache
+	// the public X.509 certificate + AIA chain, and when Passkey PRF is used,
+	// DISCARD ArubaPassword immediately so neither password nor TOTP seed is
+	// ever persisted on the server (100% zero-knowledge at rest).
 	client, err := s.cli.soap(endpoint)
 	if err != nil {
 		writeCSCError(w, http.StatusBadRequest, "invalid_request", safeError(err))
@@ -297,19 +305,33 @@ func (s *CSCServer) handleEnrollComplete(w http.ResponseWriter, r *http.Request,
 		Password: req.ArubaPassword,
 		Domain:   domain,
 	}
-	if _, err := client.Certificate(r.Context(), creds, strings.TrimSpace(req.ArubaCertificate)); err != nil {
+	cert, err := client.Certificate(r.Context(), creds, strings.TrimSpace(req.ArubaCertificate))
+	if err != nil {
 		writeCSCError(w, http.StatusBadRequest, "invalid_request", "verifica credenziali Aruba fallita: "+safeError(err))
 		return
 	}
+	pool := []*x509.Certificate{cert.Cert}
+	chain := issuerChain(r.Context(), cert.Cert, &pool, s.cli.fetcher())
+	chainDER := make([]string, 0, len(chain))
+	for _, c := range chain {
+		chainDER = append(chainDER, base64.StdEncoding.EncodeToString(c.Raw))
+	}
 
+	storedPassword := creds.Password
+	if req.Passkey != nil {
+		storedPassword = ""
+	}
 	u := VaultUser{
 		CredentialID:      credID,
 		DisplayName:       sanitizeNotificationText(req.DisplayName, 80),
 		ArubaUsername:     creds.User,
-		ArubaPassword:     creds.Password,
+		ArubaPassword:     storedPassword,
 		ArubaDomain:       domain,
 		ArubaEndpoint:     endpoint,
 		ArubaCertificate:  strings.TrimSpace(req.ArubaCertificate),
+		CachedCertID:      cert.ID,
+		CachedCertDER:     base64.StdEncoding.EncodeToString(cert.Cert.Raw),
+		CachedChainDER:    chainDER,
 		SidetoneToken:     stToken,
 		SidetoneDeviceIDs: req.SidetoneDeviceIDs,
 	}
@@ -502,10 +524,14 @@ const cscOOBHTML = `<!doctype html><html lang="it"><head><meta charset="utf-8"><
   <button id="btn-passkey" class="btn-primary">Approva con Face ID / Passkey</button>
 </div>
 <details id="manual-box" class="hidden">
-  <summary>Inserisci codice OTP Aruba manualmente</summary>
+  <summary>Inserisci credenziali manualmente</summary>
+  <div id="manual-pass-wrap" class="hidden">
+    <label for="manual-pass">Password firma remota Aruba</label>
+    <input id="manual-pass" type="password" autocomplete="current-password">
+  </div>
   <label for="manual-otp">Codice OTP (6 o 8 cifre)</label>
   <input id="manual-otp" inputmode="numeric" autocomplete="one-time-code" placeholder="12345678" maxlength="12">
-  <button id="btn-manual" class="btn-ghost">Invia OTP e autorizza</button>
+  <button id="btn-manual" class="btn-ghost">Invia e autorizza</button>
 </details>
 <button id="btn-deny" class="btn-danger hidden">Rifiuta firma</button>
 <div id="msg" class="msg"></div>
@@ -518,8 +544,6 @@ const cscEnrollHTML = `<!doctype html><html lang="it"><head><meta charset="utf-8
   <div id="user-fields">
     <label for="aruba-user">Username Aruba (esposto come credentialID)</label>
     <input id="aruba-user" autocomplete="username" placeholder="es. nome.cognome">
-    <label for="aruba-pass">Password firma remota Aruba</label>
-    <input id="aruba-pass" type="password" autocomplete="current-password">
     <label for="display-name">Nome visualizzato (opzionale)</label>
     <input id="display-name" placeholder="es. Mario Rossi">
     <label for="aruba-cert">Certificato ID o SHA-256 (opzionale)</label>
@@ -529,9 +553,11 @@ const cscEnrollHTML = `<!doctype html><html lang="it"><head><meta charset="utf-8
     <label for="st-devices">Sidetone Device ID (opzionale, separati da virgola)</label>
     <input id="st-devices" placeholder="dev_...">
   </div>
-  <h2>Passkey Face ID (zero-knowledge seed TOTP)</h2>
-  <p>L'URI <code>otpauth://totp/...</code> resta solo nel browser: viene cifrato con la tua Passkey (WebAuthn PRF) prima dell'invio. Il server non conosce mai il seed in chiaro.</p>
-  <label for="otp-uri">URI otpauth://totp/... (opzionale: lascia vuoto per solo OTP manuale/reply)</label>
+  <h2>Passkey Face ID (zero-knowledge password + seed TOTP)</h2>
+  <p>Con la Passkey, sia la <b>password Aruba</b> sia l'URI <code>otpauth://totp/...</code> vengono cifrati nel browser con WebAuthn PRF: sul server non viene salvato né il seed né la password (solo il certificato pubblico X.509 verificato una tantum).</p>
+  <label for="aruba-pass">Password firma remota Aruba</label>
+  <input id="aruba-pass" type="password" autocomplete="current-password">
+  <label for="otp-uri">URI otpauth://totp/... (richiesto per Passkey; lascia vuoto per solo OTP manuale/reply)</label>
   <input id="otp-uri" type="password" autocomplete="off" placeholder="otpauth://totp/Aruba?secret=...&algorithm=SHA256&digits=8&period=30">
   <label for="pk-label">Nome Passkey</label>
   <input id="pk-label" value="iPhone / iCloud Passkey">
@@ -668,7 +694,7 @@ async function decryptOTPWithPRF(prfOut,salt,blobB64u){
   const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv},key,ct);
   return new TextDecoder().decode(pt);
 }
-async function createPasskeyAndEncryptOTP(userName,displayName,label,otpURI){
+async function createPasskeyAndEncryptOTP(userName,displayName,label,otpURI,arubaPassword){
   if(!window.PublicKeyCredential||!navigator.credentials)throw new Error("WebAuthn non supportato su questo browser");
   const parsed=parseOtpAuth(otpURI);
   await generateTOTP(parsed,Date.now()); // validate TOTP locally before encrypting
@@ -707,7 +733,8 @@ async function createPasskeyAndEncryptOTP(userName,displayName,label,otpURI){
     prfBytes=toBytes(assertion?.getClientExtensionResults()?.prf?.results?.first);
   }
   if(!prfBytes||prfBytes.byteLength<16)throw new Error("Output WebAuthn PRF non ricevuto dal dispositivo");
-  const encrypted=await encryptOTPWithPRF(prfBytes,prfSalt,otpURI.trim());
+  const secretPayload=arubaPassword?JSON.stringify({v:2,otp_uri:otpURI.trim(),password:arubaPassword}):otpURI.trim();
+  const encrypted=await encryptOTPWithPRF(prfBytes,prfSalt,secretPayload);
   return{id:b64uEnc(rawIdBytes),label:label||"Passkey",prf_salt:b64uEnc(prfSalt),encrypted_otp:encrypted};
 }
 async function assertPasskeyAndComputeOTP(pk,onWait){
@@ -726,7 +753,14 @@ async function assertPasskeyAndComputeOTP(pk,onWait){
   });
   const prfBytes=toBytes(assertion?.getClientExtensionResults()?.prf?.results?.first);
   if(!prfBytes||prfBytes.byteLength<16)throw new Error("Chiave PRF non ricevuta dalla Passkey");
-  let otpURI=await decryptOTPWithPRF(prfBytes,salt,pk.encrypted_otp);
+  let plain=await decryptOTPWithPRF(prfBytes,salt,pk.encrypted_otp);
+  let otpURI=plain,password="";
+  if(plain.startsWith("{")){
+    const obj=JSON.parse(plain);
+    otpURI=obj.otp_uri||"";
+    password=obj.password||"";
+  }
+  plain="";
   const parsed=parseOtpAuth(otpURI);
   otpURI="";
   if(parsed.period>=10){
@@ -736,7 +770,8 @@ async function assertPasskeyAndComputeOTP(pk,onWait){
       await new Promise(r=>setTimeout(r,(rem+1)*1000));
     }
   }
-  return generateTOTP(parsed,Date.now());
+  const otp=await generateTOTP(parsed,Date.now());
+  return{otp,password};
 }
 
 async function apiJSON(url,opts){
@@ -772,21 +807,23 @@ async function initOOB(){
       try{
         const pk=pks[parseInt(sel.value||"0",10)]||pks[0];
         showMsg("info","Conferma con Face ID / Passkey…");
-        const otp=await assertPasskeyAndComputeOTP(pk,rem=>showMsg("info","Attendo nuova finestra OTP ("+rem+"s)…"));
-        await apiJSON("/oob/"+encodeURIComponent(tx)+"/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({otp})});
+        const res=await assertPasskeyAndComputeOTP(pk,rem=>showMsg("info","Attendo nuova finestra OTP ("+rem+"s)…"));
+        await apiJSON("/oob/"+encodeURIComponent(tx)+"/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({otp:res.otp,password:res.password})});
         showMsg("ok","Firma autorizzata ✓ — puoi tornare a Darkline.");
         $("passkey-box").classList.add("hidden");$("manual-box").classList.add("hidden");$("btn-deny").classList.add("hidden");
       }catch(e){showMsg("err",e.message||"Errore autorizzazione");$("btn-passkey").disabled=false;$("btn-deny").disabled=false;}
     };
   }
   const man=$("manual-box");man.classList.remove("hidden");
+  if(info.needs_password)$("manual-pass-wrap").classList.remove("hidden");
   if(pks.length===0)man.open=true;
   $("btn-manual").onclick=async()=>{
     const otp=$("manual-otp").value.trim();
+    const password=$("manual-pass")?$("manual-pass").value:"";
     $("btn-manual").disabled=true;
     try{
-      await apiJSON("/oob/"+encodeURIComponent(tx)+"/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({otp})});
-      $("manual-otp").value="";
+      await apiJSON("/oob/"+encodeURIComponent(tx)+"/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({otp,password})});
+      $("manual-otp").value="";if($("manual-pass"))$("manual-pass").value="";
       showMsg("ok","Firma autorizzata ✓ — puoi tornare a Darkline.");
       $("passkey-box").classList.add("hidden");man.classList.add("hidden");$("btn-deny").classList.add("hidden");
     }catch(e){showMsg("err",e.message);$("btn-manual").disabled=false;}
@@ -824,17 +861,19 @@ async function initEnroll(){
     try{
       let passkey=null;
       const otpURI=$("otp-uri").value.trim();
+      const arubaPass=$("aruba-pass").value;
+      if(!arubaPass)throw new Error("Inserisci la password firma remota Aruba");
       if(withPasskey){
         if(!otpURI)throw new Error("Inserisci l'URI otpauth://totp/... per registrare la Passkey PRF");
         const uName=isAddPK?info.target_credential_id:$("aruba-user").value.trim();
         if(!uName)throw new Error("Inserisci prima lo username Aruba");
         showMsg("info","Registra la Passkey con Face ID…");
-        passkey=await createPasskeyAndEncryptOTP(uName,$("display-name").value.trim()||uName,$("pk-label").value.trim(),otpURI);
+        passkey=await createPasskeyAndEncryptOTP(uName,$("display-name").value.trim()||uName,$("pk-label").value.trim(),otpURI,arubaPass);
         $("otp-uri").value="";
       }
       const payload=isAddPK?{passkey}:{
         aruba_username:$("aruba-user").value.trim(),
-        aruba_password:$("aruba-pass").value,
+        aruba_password:arubaPass,
         display_name:$("display-name").value.trim(),
         aruba_certificate:$("aruba-cert").value.trim(),
         sidetone_token:$("st-token").value.trim(),
@@ -874,7 +913,7 @@ function initAdmin(){
       const b=document.createElement("b");b.textContent=u.credential_id+(u.display_name?" ("+u.display_name+")":"");
       h.appendChild(b);row.appendChild(h);
       const meta=document.createElement("p");
-      meta.textContent="Passkey: "+u.passkeys.length+" · Token Darkline: "+u.tokens.length+(u.has_custom_sidetone?" · Sidetone dedicato":" · Sidetone default");
+      meta.textContent="Passkey: "+u.passkeys.length+(u.zero_knowledge_password?" (zero-knowledge password+OTP)":"")+" · Token Darkline: "+u.tokens.length+(u.has_custom_sidetone?" · Sidetone dedicato":" · Sidetone default");
       row.appendChild(meta);
       const bPK=document.createElement("button");bPK.className="btn-ghost btn-sm";bPK.textContent="+ Invito Passkey";
       bPK.onclick=async()=>{

@@ -207,6 +207,14 @@ func TestCSCMultiUserVaultIsolationAndPasskeyPRFOOB(t *testing.T) {
 	aliceTok := enrollUser("alice.rossi", "alice-pw", fakeEncryptedPasskey(t, "pk_alice_cred_01", "Alice iPhone"))
 	bobTok := enrollUser("bob.verdi", "bob-pw", fakeEncryptedPasskey(t, "pk_bob_cred_01", "Bob iPhone"))
 
+	// Zero-knowledge assertion: Passkey-enrolled users store NO Aruba password on
+	// the server (only the public X.509 certificate cached during enrollment).
+	aliceRec, ok := vs.GetUser("alice.rossi")
+	if !ok || aliceRec.ArubaPassword != "" || aliceRec.CachedCertDER == "" {
+		t.Fatalf("expected zero-knowledge password (empty) and cached public cert, got pw=%q certLen=%d", aliceRec.ArubaPassword, len(aliceRec.CachedCertDER))
+	}
+	listCertCallsAfterEnroll := fake.callCount("listCert")
+
 	// Multi-user isolation: Alice sees ONLY alice.rossi in credentials/list and gets 403 on bob.verdi.
 	listRec := cscPostJSON(t, srv, "/csc/v2/credentials/list", aliceTok, map[string]any{})
 	if listRec.Code != http.StatusOK {
@@ -282,17 +290,22 @@ func TestCSCMultiUserVaultIsolationAndPasskeyPRFOOB(t *testing.T) {
 		t.Fatalf("/oob/data status=%d body=%s", dataRec.Code, dataRec.Body.String())
 	}
 	var oobData struct {
-		CredentialID string         `json:"credential_id"`
-		Description  string         `json:"description"`
-		Passkeys     []VaultPasskey `json:"passkeys"`
+		CredentialID  string         `json:"credential_id"`
+		Description   string         `json:"description"`
+		NeedsPassword bool           `json:"needs_password"`
+		Passkeys      []VaultPasskey `json:"passkeys"`
 	}
 	_ = json.Unmarshal(dataRec.Body.Bytes(), &oobData)
-	if oobData.CredentialID != "alice.rossi" || oobData.Description != "Contratto Alice.pdf" || len(oobData.Passkeys) != 1 {
+	if oobData.CredentialID != "alice.rossi" || oobData.Description != "Contratto Alice.pdf" || !oobData.NeedsPassword || len(oobData.Passkeys) != 1 {
 		t.Fatalf("unexpected /oob/data: %+v", oobData)
 	}
+	// credentials/list + credentials/info + authorize must NOT call ARSS listCert (uses cached public cert, no password needed).
+	if fake.callCount("listCert") != listCertCallsAfterEnroll {
+		t.Fatalf("expected zero extra listCert calls after enrollment, got %d vs %d", fake.callCount("listCert"), listCertCallsAfterEnroll)
+	}
 
-	// Browser decrypts Passkey PRF blob locally, computes 8-digit TOTP, and POSTs ONLY the OTP!
-	approveRec := cscPostJSON(t, srv, txPath+"/approve", "", map[string]any{"otp": "55443322"})
+	// Browser decrypts Passkey PRF blob locally, computes 8-digit TOTP, and POSTs ephemeral OTP + password!
+	approveRec := cscPostJSON(t, srv, txPath+"/approve", "", map[string]any{"otp": "55443322", "password": "alice-pw"})
 	if approveRec.Code != http.StatusOK {
 		t.Fatalf("/oob/approve failed: %d %s", approveRec.Code, approveRec.Body.String())
 	}
