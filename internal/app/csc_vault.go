@@ -27,15 +27,19 @@ const (
 	vaultMaxTokensPerUsr   = 20
 )
 
-// VaultPasskey stores ONLY public WebAuthn credential metadata and the
-// client-side AES-256-GCM encrypted otpauth://totp URI blob. The server never
-// possesses the PRF key or plaintext TOTP seed.
+// VaultPasskey stores ONLY public WebAuthn credential metadata (including the
+// optional SPKI public key for Passkey portal login) and the client-side
+// AES-256-GCM encrypted secret blob. The server never possesses the PRF key,
+// plaintext TOTP seed, or (in zero-knowledge mode) the Aruba password.
 type VaultPasskey struct {
-	ID           string    `json:"id"`
-	Label        string    `json:"label"`
-	PRFSalt      string    `json:"prf_salt"`
-	EncryptedOTP string    `json:"encrypted_otp"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID                string    `json:"id"`
+	Label             string    `json:"label"`
+	PRFSalt           string    `json:"prf_salt"`
+	EncryptedOTP      string    `json:"encrypted_otp"`
+	PublicKeySPKI     string    `json:"public_key_spki,omitempty"`     // base64url PKIX SPKI DER for Passkey login verification
+	PublicKeyAlg      int       `json:"public_key_alg,omitempty"`      // COSE alg (-7 ES256, -257 RS256)
+	AttestationObject string    `json:"attestation_object,omitempty"`  // transient input only; never persisted on disk
+	CreatedAt         time.Time `json:"created_at"`
 }
 
 // VaultToken stores a hashed per-user CSC Bearer / OAuth2 client_secret token
@@ -88,6 +92,7 @@ type VaultUserSummary struct {
 type VaultPasskeyPublic struct {
 	ID        string    `json:"id"`
 	Label     string    `json:"label"`
+	CanLogin  bool      `json:"can_login"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -293,7 +298,7 @@ func (v *VaultStore) ListSummaries() []VaultUserSummary {
 func summarizeVaultUser(u *VaultUser) VaultUserSummary {
 	pks := make([]VaultPasskeyPublic, len(u.Passkeys))
 	for i, pk := range u.Passkeys {
-		pks[i] = VaultPasskeyPublic{ID: pk.ID, Label: pk.Label, CreatedAt: pk.CreatedAt}
+		pks[i] = VaultPasskeyPublic{ID: pk.ID, Label: pk.Label, CanLogin: pk.PublicKeySPKI != "", CreatedAt: pk.CreatedAt}
 	}
 	toks := make([]VaultTokenPublic, len(u.Tokens))
 	for i, t := range u.Tokens {
@@ -637,6 +642,88 @@ func (v *VaultStore) RemovePasskey(credID, passkeyID string) error {
 		return err
 	}
 	return nil
+}
+
+// FindUserByPasskeyID locates the enrolled user and matching Passkey record by
+// WebAuthn credential ID (base64url).
+func (v *VaultStore) FindUserByPasskeyID(passkeyID string) (*VaultUser, *VaultPasskey, bool) {
+	if passkeyID == "" {
+		return nil, nil, false
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	for _, u := range v.data.Users {
+		for i := range u.Passkeys {
+			if u.Passkeys[i].ID == passkeyID {
+				cpU := *u
+				cpU.Passkeys = slices.Clone(u.Passkeys)
+				cpU.Tokens = slices.Clone(u.Tokens)
+				cpPK := u.Passkeys[i]
+				return &cpU, &cpPK, true
+			}
+		}
+	}
+	return nil, nil, false
+}
+
+// AddPasskeyDirect adds a new Passkey to an authenticated signer's account
+// (without needing an admin invite) and clears ArubaPassword when switching to
+// zero-knowledge Passkey storage.
+func (v *VaultStore) AddPasskeyDirect(credID string, pk VaultPasskey, clearPassword bool) (VaultUserSummary, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	u, exists := v.data.Users[credID]
+	if !exists {
+		return VaultUserSummary{}, errors.New("firmatario non trovato")
+	}
+	if len(u.Passkeys) >= vaultMaxPasskeysPerUsr {
+		return VaultUserSummary{}, errors.New("numero massimo di passkey raggiunto per questo firmatario")
+	}
+	pk.AttestationObject = ""
+	pk.CreatedAt = v.now()
+	if strings.TrimSpace(pk.Label) == "" {
+		pk.Label = "Passkey"
+	}
+	prevPKs := slices.Clone(u.Passkeys)
+	prevPW := u.ArubaPassword
+	u.Passkeys = append(u.Passkeys, pk)
+	if clearPassword {
+		u.ArubaPassword = ""
+	}
+	u.UpdatedAt = v.now()
+	if err := v.saveLocked(); err != nil {
+		u.Passkeys = prevPKs
+		u.ArubaPassword = prevPW
+		return VaultUserSummary{}, err
+	}
+	return summarizeVaultUser(u), nil
+}
+
+// UpdateUserSidetone updates a signer's Sidetone webhook token and/or device IDs.
+func (v *VaultStore) UpdateUserSidetone(credID, token string, deviceIDs []string, clearToken bool) (VaultUserSummary, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	u, exists := v.data.Users[credID]
+	if !exists {
+		return VaultUserSummary{}, errors.New("firmatario non trovato")
+	}
+	prevTok := u.SidetoneToken
+	prevDevs := slices.Clone(u.SidetoneDeviceIDs)
+	if clearToken {
+		u.SidetoneToken = ""
+	} else if token != "" {
+		u.SidetoneToken = token
+	}
+	if deviceIDs != nil {
+		u.SidetoneDeviceIDs = slices.Clone(deviceIDs)
+	}
+	u.UpdatedAt = v.now()
+	if err := v.saveLocked(); err != nil {
+		u.SidetoneToken = prevTok
+		u.SidetoneDeviceIDs = prevDevs
+		return VaultUserSummary{}, err
+	}
+	return summarizeVaultUser(u), nil
 }
 
 // DeleteUser removes a user and all their tokens/passkeys from the vault.

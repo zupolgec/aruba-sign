@@ -494,13 +494,16 @@ Verificato in automatico (`internal/app/csc_oob_sidetone_test.go`, `go test -rac
   `--sidetone-callback-secret-fd`, `csc healthcheck` e cross-compilazione statica
   Linux (`CGO_ENABLED=0`, binario ~12 MB).
 - Vault multi-utente cifrato AES-256-GCM (`internal/app/csc_vault.go`,
-  `internal/app/csc_web.go`, `internal/app/csc_vault_passkey_test.go`): persistenza e
-  reload, rifiuto chiave errata, isolamento token Bearer/OAuth2 per singolo firmatario,
-  inviti monouso `/admin` → `/enroll/<token>` con rifiuto seed `otpauth://` in chiaro,
-  pagina `/oob/<tx>` con CSP `script-src 'self'` e WebAuthn PRF + WebCrypto TOTP,
-  approvazione e rifiuto end-to-end contro mock Sidetone e mock ARSS.
-- Non ancora provato live contro Sidetone produzione / Darkline iOS / WebAuthn PRF su
-  Safari iOS reale (da verificare dopo il deploy su `ship1`).
+  `internal/app/csc_web.go`, `internal/app/csc_webauthn.go`,
+  `internal/app/csc_vault_passkey_test.go`): persistenza e reload, rifiuto chiave
+  errata, isolamento token Bearer/OAuth2 per singolo firmatario, inviti monouso
+  `/admin` → `/enroll/<token>` con rifiuto seed `otpauth://` in chiaro, pagina
+  `/oob/<tx>` con CSP `script-src 'self'` e WebAuthn PRF + WebCrypto TOTP,
+  portale firmatario self-service `/` con verifica crittografica WebAuthn ES256/RS256
+  (sia SPKI diretto sia CBOR `attestationObject`), gestione autonoma token Darkline,
+  Passkey e Sidetone, approvazione e rifiuto end-to-end contro mock Sidetone e mock ARSS.
+- Non ancora provato live end-to-end con firma completa da Darkline iOS + approvazione
+  Passkey PRF (da verificare su deploy HTTPS reale).
 
 ## Regressioni della review
 

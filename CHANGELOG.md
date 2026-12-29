@@ -28,10 +28,12 @@ Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
   su `/data/vault.json` con `ARUBA_CSC_VAULT_KEY`, pannello `/admin` protetto da
   `ARUBA_CSC_ADMIN_TOKEN`, link di registrazione monouso `/enroll/<token>` con cache
   del certificato pubblico X.509 + catena AIA, token Darkline isolati per singolo
-  `credentialID`) e approvazione **Passkey WebAuthn PRF** (`/oob/<tx>` + WebCrypto
-  TOTP lato browser, compatibile anche con l'estensione Passkey 1Password): cifra
-  lato client **sia la password Aruba sia il seed `otpauth://totp/...`**, così il
-  server non conserva mai a riposo né la password né il seed TOTP.
+  `credentialID`), approvazione **Passkey WebAuthn PRF** (`/oob/<tx>` + WebCrypto
+  TOTP lato browser, compatibile anche con l'estensione Passkey 1Password) che cifra
+  lato client **sia la password Aruba sia il seed `otpauth://totp/...`** (zero-knowledge
+  a riposo), e **area firmatario self-service (`GET /`)** con login Passkey WebAuthn
+  verificato crittograficamente (`ES256`/`RS256`, fallback Bearer Token per migrazione)
+  per generare/revocare i propri token Darkline, gestire Passkey e testare Sidetone.
 
 ## [0.6.2] - 2026-12-29
 

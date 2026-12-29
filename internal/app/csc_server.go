@@ -44,14 +44,15 @@ type CSCServerConfig struct {
 // CSCServer implements the Cloud Signature Consortium (CSC) API v2.0.0.0
 // bridge backed by Aruba ARSS SignHash, with optional OOB push approval.
 type CSCServer struct {
-	cli       *CLI
-	cfg       CSCServerConfig
-	tokens    *authTokenStore
-	sads      *sadStore
-	handles   *authHandleStore
-	certCache *CertCache
-	mux       *http.ServeMux
-	now       func() time.Time
+	cli        *CLI
+	cfg        CSCServerConfig
+	tokens     *authTokenStore
+	sads       *sadStore
+	handles    *authHandleStore
+	signerAuth *signerAuthStore
+	certCache  *CertCache
+	mux        *http.ServeMux
+	now        func() time.Time
 
 	signMu       sync.Mutex
 	profileLocks map[string]*sync.Mutex
@@ -123,6 +124,7 @@ func NewCSCServer(cli *CLI, cfg CSCServerConfig) (*CSCServer, error) {
 		tokens:       newAuthTokenStore(cfg.Token, cfg.OAuthClientID, now),
 		sads:         newSADStore(now),
 		handles:      newAuthHandleStore(now),
+		signerAuth:   newSignerAuthStore(now),
 		certCache:    NewCertCache(cfg.CertCacheTTL),
 		now:          now,
 		profileLocks: map[string]*sync.Mutex{},
@@ -146,6 +148,9 @@ func NewCSCServer(cli *CLI, cfg CSCServerConfig) (*CSCServer, error) {
 		mux.HandleFunc("/oob/", s.handleOOBRoutes)
 	}
 	if cfg.Vault != nil {
+		mux.HandleFunc("/", s.handleRoot)
+		mux.HandleFunc("/me/auth/", s.handleMeAuth)
+		mux.HandleFunc("/me/api/", s.requireSignerSession(s.handleMeAPI))
 		mux.HandleFunc("/enroll/", s.handleEnrollRoutes)
 		if cfg.AdminToken != "" {
 			mux.HandleFunc("/admin", s.handleAdminUI)
