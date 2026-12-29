@@ -232,45 +232,93 @@ func randomSecretToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b[:]), nil
 }
 
-// generateEphemeralLoopbackTLS creates an in-memory self-signed ECDSA P-256
-// certificate valid for 127.0.0.1, ::1 and localhost. Only the public cert PEM
-// is returned for optional export; the private key never leaves memory.
+// generateEphemeralLoopbackTLS creates an in-memory ephemeral ECDSA P-256 root
+// CA (CA:TRUE) and signs a separate loopback server leaf certificate (CA:FALSE)
+// valid for 127.0.0.1, ::1 and localhost. Returning a non-CA leaf signed by an
+// ephemeral CA is required by strict verifiers such as rustls-webpki (which
+// reject self-signed CA:TRUE end-entity certificates with CaUsedAsEndEntity).
+// Only the public CA PEM is returned for optional export; private keys never
+// leave memory.
 func generateEphemeralLoopbackTLS() (tls.Certificate, []byte, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, nil, err
 	}
 	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
-	serial, err := rand.Int(rand.Reader, serialLimit)
+	caSerial, err := rand.Int(rand.Reader, serialLimit)
 	if err != nil {
 		return tls.Certificate{}, nil, err
 	}
+	leafSerial, err := rand.Int(rand.Reader, serialLimit)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	if leafSerial.Cmp(caSerial) == 0 {
+		leafSerial.Add(leafSerial, big.NewInt(1))
+	}
+
 	now := time.Now().UTC()
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
+	caPubDER, err := x509.MarshalPKIXPublicKey(&caKey.PublicKey)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	caSKI := sha256.Sum256(caPubDER)
+
+	caTmpl := &x509.Certificate{
+		SerialNumber: caSerial,
+		Subject: pkix.Name{
+			CommonName:   "aruba-sign local CSC root CA",
+			Organization: []string{"aruba-sign"},
+		},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		MaxPathLen:            0,
+		MaxPathLenZero:        true,
+		SubjectKeyId:          caSKI[:20],
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+
+	leafTmpl := &x509.Certificate{
+		SerialNumber: leafSerial,
 		Subject: pkix.Name{
 			CommonName:   "aruba-sign local CSC bridge",
 			Organization: []string{"aruba-sign"},
 		},
 		NotBefore:             now.Add(-5 * time.Minute),
 		NotAfter:              now.Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-		IsCA:                  true,
+		IsCA:                  false,
+		AuthorityKeyId:        caCert.SubjectKeyId,
 		DNSNames:              []string{"localhost"},
 		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
 	if err != nil {
 		return tls.Certificate{}, nil, err
 	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
 	tlsCert := tls.Certificate{
-		Certificate: [][]byte{der},
-		PrivateKey:  key,
+		Certificate: [][]byte{leafDER},
+		PrivateKey:  leafKey,
 	}
-	return tlsCert, certPEM, nil
+	return tlsCert, caPEM, nil
 }
 
 // sadEntry represents one SCAL2 Signature Activation Data grant in memory.

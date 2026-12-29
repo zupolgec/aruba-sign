@@ -120,16 +120,16 @@ var examples = map[string]string{
   aruba-sign appearance add semplice`,
 	"aruba-sign appearance list":   `  aruba-sign appearance list`,
 	"aruba-sign appearance remove": `  aruba-sign appearance remove logo`,
-	"aruba-sign csc": `  # avvia il bridge locale CSC API v2 su 127.0.0.1:8080
+	"aruba-sign csc": `  # avvia il bridge locale CSC API v2 in HTTPS (porta 8080, poi 8443, poi casuale)
   aruba-sign csc serve
-  # solo un profilo, HTTPS locale con certificato effimero e JSON pronto per script
-  aruba-sign csc serve --profile personale --tls --listen 127.0.0.1:8443 --json`,
-	"aruba-sign csc serve": `  # avvia il server locale CSC API v2 con Bearer token generato
-  aruba-sign csc serve --profile personale
+  # solo un profilo, auto-OTP e output JSON pronto per script
+  aruba-sign csc serve --profile personale --otp-mode auto --json`,
+	"aruba-sign csc serve": `  # avvia il server locale CSC API v2 in HTTPS con CA effimera e Bearer token
+  aruba-sign csc serve --profile personale --otp-mode auto
+  # esporta la CA in un percorso fisso (per configurarla nel client, es. Darkline)
+  aruba-sign csc serve --profile personale --tls-cert-out /tmp/csc-ca.pem
   # token passato su descriptor privato >= 3, senza segreti in argv
-  aruba-sign csc serve --token-fd 3 3< token.txt
-  # HTTPS locale con certificato pubblico esportato per client che richiedono TLS
-  aruba-sign csc serve --tls --tls-cert-out /tmp/csc-ca.pem --listen 127.0.0.1:8443`,
+  aruba-sign csc serve --token-fd 3 3< token.txt`,
 	"aruba-sign doctor": `  aruba-sign doctor --profile personale
   aruba-sign doctor --json`,
 	"aruba-sign capabilities": `  aruba-sign capabilities --json`,

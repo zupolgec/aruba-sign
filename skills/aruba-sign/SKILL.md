@@ -123,10 +123,13 @@ Other operations:
 - `timestamp --tsa PROFILE --format tsr|tsd|cades|pades`; `--format cades` needs
   `--signature ID` or `--all-signatures`. TSA profiles: `aruba-sign profile list --json`.
 - `csc serve`: start a loopback-only (`127.0.0.1` / `::1`) local CSC API v2.0 server
-  backed by Aruba ARSS `SignHash` (for external CSC clients like `pyHanko` or PDF editors).
-  Generates an ephemeral Bearer token by default (or reads one from `--token-fd N` >= 3
-  or `--token-env VAR`, never argv), supports `--profile NAME`, `--listen`, `--tls`
-  (with optional `--tls-cert-out PATH`), `--otp-mode any|auto|explicit`, `--sad-ttl`,
+  backed by Aruba ARSS `SignHash` (for external CSC clients like Darkline or `pyHanko`).
+  Uses HTTPS by default with an ephemeral CA (`CA:TRUE`, written to `--tls-cert-out` or a
+  temp file for the client's CA trust field) signing a separate loopback leaf (`CA:FALSE`,
+  compatible with `rustls-webpki`); pass `--tls=false` for plain HTTP. Without `--listen`,
+  tries `127.0.0.1:8080`, then `127.0.0.1:8443`, then a free port. Generates an ephemeral
+  Bearer token by default (or reads one from `--token-fd N` >= 3 or `--token-env VAR`,
+  never argv), supports `--profile NAME`, `--otp-mode any|auto|explicit`, `--sad-ttl`,
   `--cert-cache-ttl`, and `--json` readiness output. Never bind non-loopback (refused with
   exit 2). Only start it when the user explicitly asks to expose a local CSC bridge.
 

@@ -54,9 +54,14 @@ func (c *CLI) cscCommand() *cobra.Command {
 			if certCacheTTL < 0 {
 				return fail(2, "cert_cache_ttl", "valore non valido per --cert-cache-ttl: usare una durata >= 0")
 			}
-			boundListen, err := validateLoopbackListen(listenAddr)
-			if err != nil {
-				return err
+			explicitListen := cmd.Flags().Changed("listen")
+			var boundListen string
+			if explicitListen {
+				var err error
+				boundListen, err = validateLoopbackListen(listenAddr)
+				if err != nil {
+					return err
+				}
 			}
 			useTokenFD := cmd.Flags().Changed("token-fd")
 			if useTokenFD && tokenEnv != "" {
@@ -90,6 +95,7 @@ func (c *CLI) cscCommand() *cobra.Command {
 					return fail(2, "token", "variabile "+tokenEnv+" mancante o token troppo corto (minimo 16 caratteri)")
 				}
 			default:
+				var err error
 				token, err = randomSecretToken()
 				if err != nil {
 					return err
@@ -139,6 +145,7 @@ func (c *CLI) cscCommand() *cobra.Command {
 			var (
 				tlsCfg        *tls.Config
 				tlsCertOutput string
+				ephemeralCA   bool
 				tempCertPath  string
 			)
 			if tlsCertPath != "" {
@@ -160,22 +167,23 @@ func (c *CLI) cscCommand() *cobra.Command {
 					MinVersion:   tls.VersionTLS12,
 					Certificates: []tls.Certificate{cert},
 				}
+				ephemeralCA = true
 				if tlsCertOut != "" {
 					if err := writePublicPEM(tlsCertOut, certPEM); err != nil {
 						return err
 					}
 					tlsCertOutput = tlsCertOut
 				} else {
-					f, err := os.CreateTemp("", "aruba-sign-csc-tls-*.pem")
+					f, err := os.CreateTemp("", "aruba-sign-csc-ca-*.pem")
 					if err != nil {
-						return fail(2, "tls", "impossibile scrivere il certificato TLS pubblico temporaneo")
+						return fail(2, "tls", "impossibile scrivere il certificato CA pubblico temporaneo")
 					}
 					tempCertPath = f.Name()
 					_, writeErr := f.Write(certPEM)
 					closeErr := f.Close()
 					if writeErr != nil || closeErr != nil {
 						os.Remove(tempCertPath)
-						return fail(2, "tls", "impossibile salvare il certificato TLS pubblico temporaneo")
+						return fail(2, "tls", "impossibile salvare il certificato CA pubblico temporaneo")
 					}
 					tlsCertOutput = tempCertPath
 					cleanupCert := func() { os.Remove(tempCertPath) }
@@ -184,9 +192,9 @@ func (c *CLI) cscCommand() *cobra.Command {
 				}
 			}
 
-			ln, err := net.Listen("tcp", boundListen)
+			ln, err := listenLoopbackAuto(boundListen, explicitListen)
 			if err != nil {
-				return fail(2, "listen", "impossibile aprire "+boundListen+": "+err.Error())
+				return err
 			}
 			defer ln.Close()
 
@@ -207,7 +215,7 @@ func (c *CLI) cscCommand() *cobra.Command {
 				IdleTimeout:       60 * time.Second,
 			}
 
-			if err := c.printCSCStartup(baseURL, oauthClientID, token, autoToken, tlsCfg != nil, tlsCertOutput, otpMode, sadTTL, certCacheTTL, profiles); err != nil {
+			if err := c.printCSCStartup(baseURL, oauthClientID, token, autoToken, tlsCfg != nil, ephemeralCA, tlsCertOutput, otpMode, sadTTL, certCacheTTL, profiles); err != nil {
 				return err
 			}
 
@@ -234,14 +242,14 @@ func (c *CLI) cscCommand() *cobra.Command {
 	}
 
 	f := serve.Flags()
-	f.StringVar(&listenAddr, "listen", cscDefaultListen, "indirizzo loopback di ascolto (es. 127.0.0.1:8080 o 127.0.0.1:0)")
+	f.StringVar(&listenAddr, "listen", "", "indirizzo loopback di ascolto (default: prova 127.0.0.1:8080, poi 8443, poi porta libera)")
 	f.IntVar(&tokenFD, "token-fd", -1, "descriptor privato >=3 contenente il Bearer token / client_secret")
 	f.StringVar(&tokenEnv, "token-env", "", "variabile d'ambiente da cui leggere il Bearer token (opt-in)")
 	f.StringVar(&oauthClientID, "oauth2-client-id", cscDefaultOAuthClientID, "client_id per POST /oauth2/token (client_credentials)")
-	f.BoolVar(&useTLS, "tls", false, "abilita HTTPS con certificato ECDSA effimero autofirmato per loopback")
+	f.BoolVar(&useTLS, "tls", true, "abilita HTTPS con CA+leaf ECDSA effimeri su loopback (usare --tls=false per HTTP)")
 	f.StringVar(&tlsCertPath, "tls-cert", "", "percorso certificato TLS PEM (richiede --tls-key)")
 	f.StringVar(&tlsKeyPath, "tls-key", "", "percorso chiave privata TLS PEM (richiede --tls-cert)")
-	f.StringVar(&tlsCertOut, "tls-cert-out", "", "scrive il certificato pubblico TLS effimero in questo percorso PEM")
+	f.StringVar(&tlsCertOut, "tls-cert-out", "", "scrive il certificato CA pubblico effimero in questo percorso PEM")
 	f.Var(choice(&otpMode, "any", "any|auto|explicit"), "otp-mode", "gestione OTP nelle autorizzazioni CSC")
 	f.DurationVar(&sadTTL, "sad-ttl", cscDefaultSADTTL, "durata di validità dei token SAD (10s..5m)")
 	f.DurationVar(&certCacheTTL, "cert-cache-ttl", cscDefaultCertCacheTTL, "durata cache certificati X.509 (0 disattiva)")
@@ -251,7 +259,32 @@ func (c *CLI) cscCommand() *cobra.Command {
 	return root
 }
 
-func (c *CLI) printCSCStartup(baseURL, oauthClientID, token string, autoToken, tlsEnabled bool, tlsCertPath, otpMode string, sadTTL, certCacheTTL time.Duration, profiles []string) error {
+// listenLoopbackAuto binds the requested loopback address when explicit is true,
+// or tries 127.0.0.1:8080, 127.0.0.1:8443, and finally an ephemeral free port.
+func listenLoopbackAuto(addr string, explicit bool) (net.Listener, error) {
+	return listenLoopbackWithCandidates(addr, explicit, []string{"127.0.0.1:8080", "127.0.0.1:8443", "127.0.0.1:0"})
+}
+
+func listenLoopbackWithCandidates(addr string, explicit bool, candidates []string) (net.Listener, error) {
+	if explicit {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return nil, fail(2, "listen", "impossibile aprire "+addr+": "+err.Error())
+		}
+		return ln, nil
+	}
+	var lastErr error
+	for _, cand := range candidates {
+		ln, err := net.Listen("tcp", cand)
+		if err == nil {
+			return ln, nil
+		}
+		lastErr = err
+	}
+	return nil, fail(2, "listen", "impossibile aprire una porta locale su 127.0.0.1: "+lastErr.Error())
+}
+
+func (c *CLI) printCSCStartup(baseURL, oauthClientID, token string, autoToken, tlsEnabled, ephemeralCA bool, tlsCertPath, otpMode string, sadTTL, certCacheTTL time.Duration, profiles []string) error {
 	if c.JSON {
 		out := map[string]any{
 			"schema_version":        1,
@@ -271,10 +304,14 @@ func (c *CLI) printCSCStartup(baseURL, oauthClientID, token string, autoToken, t
 		}
 		if tlsCertPath != "" {
 			out["tls_cert"] = tlsCertPath
+			if ephemeralCA {
+				out["tls_ca_cert"] = tlsCertPath
+			}
 		}
 		return c.emit(out)
 	}
 	rows := [][]string{
+		{"server url", baseURL},
 		{"endpoint csc v2", baseURL + "/csc/v2"},
 		{"oauth2 token", baseURL + "/oauth2/token (client_id=" + oauthClientID + ")"},
 		{"profili esposti", strings.Join(profiles, ", ")},
@@ -282,12 +319,16 @@ func (c *CLI) printCSCStartup(baseURL, oauthClientID, token string, autoToken, t
 		{"durata sad", sadTTL.String()},
 	}
 	if tlsEnabled {
-		rows = append(rows, []string{"certificato tls", tlsCertPath})
+		if ephemeralCA {
+			rows = append(rows, []string{"certificato CA", tlsCertPath + " (da caricare nel client come \"CA certificate\", es. Darkline)"})
+		} else {
+			rows = append(rows, []string{"certificato tls", tlsCertPath + " (fornito con --tls-cert; nel client caricare la relativa CA)"})
+		}
 	}
 	if autoToken {
-		rows = append(rows, []string{"bearer token", token})
+		rows = append(rows, []string{"bearer / secret", token})
 	} else {
-		rows = append(rows, []string{"bearer token", "(fornito esternamente)"})
+		rows = append(rows, []string{"bearer / secret", "(fornito esternamente)"})
 	}
 	if err := c.printTable(nil, rows); err != nil {
 		return err

@@ -13,10 +13,12 @@ import (
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"encoding/xml"
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1105,15 +1107,32 @@ func TestCSCCLIContractBinary(t *testing.T) {
 		t.Fatalf("token passed via --token-fd MUST NOT be echoed: %+v", ready)
 	}
 	baseURL, _ := ready["url"].(string)
-	if !strings.HasPrefix(baseURL, "http://127.0.0.1:") {
-		t.Fatalf("unexpected url: %q", baseURL)
+	if !strings.HasPrefix(baseURL, "https://127.0.0.1:") {
+		t.Fatalf("expected HTTPS by default, got url: %q", baseURL)
+	}
+	caPath, _ := ready["tls_ca_cert"].(string)
+	if caPath == "" || ready["tls_cert"] != caPath {
+		t.Fatalf("expected tls_ca_cert matching tls_cert, got %+v", ready)
+	}
+	caPEM, err := os.ReadFile(caPath)
+	if err != nil {
+		t.Fatalf("read exported CA %q: %v", caPath, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		t.Fatal("failed to parse default CA PEM")
+	}
+	tlsClient := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		},
 	}
 
-	// Verify /csc/v2/credentials/list accepts the FD token and rejects another.
+	// Verify /csc/v2/credentials/list accepts the FD token over default HTTPS.
 	req, _ := http.NewRequest(http.MethodPost, baseURL+"/csc/v2/credentials/list", strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+providedToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := tlsClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1182,5 +1201,102 @@ func TestCSCOnlyProfileAndTOTPWindowProtection(t *testing.T) {
 	otp2 := signOnce("doc-b")
 	if otp1 == "" || otp2 == "" || otp1 == otp2 {
 		t.Fatalf("expected distinct TOTP windows for consecutive calls, got otp1=%q otp2=%q", otp1, otp2)
+	}
+}
+
+func TestGenerateEphemeralLoopbackTLSCAAndLeaf(t *testing.T) {
+	tlsCert, caPEM, err := generateEphemeralLoopbackTLS()
+	if err != nil {
+		t.Fatalf("generateEphemeralLoopbackTLS: %v", err)
+	}
+	if len(tlsCert.Certificate) != 1 {
+		t.Fatalf("expected 1 leaf cert in tlsCert, got %d", len(tlsCert.Certificate))
+	}
+	leaf, err := x509.ParseCertificate(tlsCert.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse leaf: %v", err)
+	}
+	if !leaf.BasicConstraintsValid || leaf.IsCA {
+		t.Fatalf("leaf must have BasicConstraints CA:FALSE for rustls-webpki, got valid=%v isCA=%v", leaf.BasicConstraintsValid, leaf.IsCA)
+	}
+	if leaf.KeyUsage&x509.KeyUsageCertSign != 0 {
+		t.Fatalf("leaf must not have keyCertSign")
+	}
+
+	block, _ := pem.Decode(caPEM)
+	if block == nil || block.Type != "CERTIFICATE" {
+		t.Fatalf("invalid CA PEM")
+	}
+	ca, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse CA: %v", err)
+	}
+	if !ca.BasicConstraintsValid || !ca.IsCA {
+		t.Fatalf("exported cert must be CA:TRUE, got valid=%v isCA=%v", ca.BasicConstraintsValid, ca.IsCA)
+	}
+	if bytes.Equal(leaf.Raw, ca.Raw) {
+		t.Fatalf("leaf and CA must be distinct certificates")
+	}
+
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	for _, host := range []string{"127.0.0.1", "::1", "localhost"} {
+		if _, err := leaf.Verify(x509.VerifyOptions{
+			DNSName:   host,
+			Roots:     roots,
+			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}); err != nil {
+			t.Fatalf("leaf failed verification for %s: %v", host, err)
+		}
+	}
+}
+
+func TestListenLoopbackAutoFallback(t *testing.T) {
+	// Occupy two synthetic primary candidates and verify fallback to the next
+	// candidate, then to an ephemeral free port.
+	busy1, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy1.Close()
+
+	busy2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy2.Close()
+
+	// Free port probe: bind and release immediately to have a second-slot candidate.
+	freeProbe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeAddr := freeProbe.Addr().String()
+	freeProbe.Close()
+
+	ln, err := listenLoopbackWithCandidates("", false, []string{busy1.Addr().String(), freeAddr, "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("fallback to free second candidate failed: %v", err)
+	}
+	gotAddr := ln.Addr().String()
+	ln.Close()
+	if gotAddr != freeAddr {
+		t.Fatalf("expected second candidate %s, got %s", freeAddr, gotAddr)
+	}
+
+	ln2, err := listenLoopbackWithCandidates("", false, []string{busy1.Addr().String(), busy2.Addr().String(), "127.0.0.1:0"})
+	if err != nil {
+		t.Fatalf("fallback to random port failed: %v", err)
+	}
+	if ln2.Addr().String() == busy1.Addr().String() || ln2.Addr().String() == busy2.Addr().String() {
+		ln2.Close()
+		t.Fatalf("unexpected busy addr %s", ln2.Addr().String())
+	}
+	ln2.Close()
+
+	// Explicit busy address must NOT silently fall back.
+	if ln3, err := listenLoopbackWithCandidates(busy1.Addr().String(), true, []string{"127.0.0.1:0"}); err == nil {
+		ln3.Close()
+		t.Fatal("explicit busy listen address must fail")
 	}
 }

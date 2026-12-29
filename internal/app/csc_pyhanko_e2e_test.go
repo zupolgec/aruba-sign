@@ -105,6 +105,8 @@ func TestCSCEndToEndWithPyHanko(t *testing.T) {
 			tlsOut := filepath.Join(dir, "csc-tls.pem")
 			if tc.useTLS {
 				serveArgs = append(serveArgs, "--tls", "--tls-cert-out", tlsOut)
+			} else {
+				serveArgs = append(serveArgs, "--tls=false")
 			}
 
 			ctx, cancel := context.WithCancel(context.Background())

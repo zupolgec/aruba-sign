@@ -3,6 +3,18 @@
 Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
 [SemVer](https://semver.org/lang/it/). Il tag git `vX.Y.Z` è la fonte della versione.
 
+## [0.6.2] - 2026-12-29
+
+### Modificato
+- `aruba-sign csc serve`: HTTPS locale attivo di default (`--tls=true`; usare
+  `--tls=false` per HTTP in chiaro) con generazione di una **CA effimera (`CA:TRUE`)**
+  e un **certificato leaf separato (`CA:FALSE`, SAN `127.0.0.1` / `::1` / `localhost`)**
+  compatibile con verifier rigorosi come `rustls-webpki` (Darkline 1.9+).
+- Selezione automatica della porta quando `--listen` è omesso: prova `127.0.0.1:8080`,
+  poi `127.0.0.1:8443`, infine una porta libera casuale.
+- Output di avvio reso più esplicito (`server url`, `certificato CA` con indicazione di
+  caricarlo come "CA certificate" nel client, `bearer / secret` e campo JSON `tls_ca_cert`).
+
 ## [0.6.1] - 2026-12-26
 
 ### Modificato
