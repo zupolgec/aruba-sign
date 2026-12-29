@@ -1248,27 +1248,11 @@ func (s *CSCServer) buildCredentialInfo(name string, cached CachedCertificate, c
 
 	auth := cscAuthInfo{Mode: "explicit"}
 	if s.oobEnabled() {
-		desc := "Conferma la firma tramite notifica push su Sidetone"
-		if s.cfg.Vault != nil {
-			desc = "Conferma la firma con Face ID (Passkey) o OTP tramite notifica Sidetone"
-		} else if s.cfg.Approver != nil && s.cfg.Approver.Mode() == OOBModeReply {
-			desc = "Inserisci il codice OTP Aruba rispondendo alla notifica Sidetone"
-		}
-		if lang == "en-US" {
-			desc = "Approve signing via Sidetone push notification"
-			if s.cfg.Vault != nil {
-				desc = "Approve signing with Face ID (Passkey) or OTP via Sidetone push notification"
-			} else if s.cfg.Approver != nil && s.cfg.Approver.Mode() == OOBModeReply {
-				desc = "Enter your Aruba OTP code by replying to the Sidetone push notification"
-			}
-		}
-		auth.Expression = "sidetone"
-		auth.Objects = []cscAuthObject{{
-			Type:        "ChallengeResponseOOB",
-			ID:          "sidetone",
-			Label:       "Sidetone",
-			Description: desc,
-		}}
+		// CSC API v2.0 §11.6: server-managed OOB push approval (Sidetone / Passkey)
+		// requires no client-side PIN/OTP input. Returning ChallengeResponseOOB in
+		// auth.objects causes clients such as Darkline to render a blocking input field
+		// instead of calling credentials/authorize -> HTTP 202 + authorizeCheck.
+		auth.Mode = "implicit"
 	} else if s.cfg.OTPMode == "auto" {
 		auth.Mode = "implicit"
 	} else {

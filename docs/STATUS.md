@@ -470,7 +470,7 @@ Esteso `aruba-sign csc serve` con:
   `POST /csc/v2/credentials/authorizeCheck` (`202` pendente, `200` `{"SAD","expiresIn"}`
   con consumo atomico monouso e binding SCAL2 completo, `403 access_denied` su rifiuto/OTP
   non valido, `400 invalid_request` su scadenza/replay), discovery `credentials/authorizeCheck`
-  in `/csc/v2/info` e oggetto `ChallengeResponseOOB` in `/csc/v2/credentials/info`.
+  in `/csc/v2/info` e `auth.mode: "implicit"` in `/csc/v2/credentials/info`.
 - Backend **Sidetone** puro in Go (`internal/app/sidetone.go`, zero dipendenze esterne):
   supporta token webhook (`whk_...`, `/hooks/:token`) e token agente (`hark_...`,
   `/api/agent/interactions`), modalità `approval` (1-tap + auto-OTP lato server solo dopo

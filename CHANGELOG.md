@@ -10,8 +10,8 @@ Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
   `POST /csc/v2/credentials/authorize` restituisce `HTTP 202 Accepted` con `{"handle"}`
   e `POST /csc/v2/credentials/authorizeCheck` gestisce il polling client fino al
   rilascio atomico monouso del SAD SCAL2 (`200 OK`, `403 access_denied`, `400 invalid_request`);
-  discovery `credentials/authorizeCheck` in `/csc/v2/info` e oggetto
-  `ChallengeResponseOOB` in `/csc/v2/credentials/info`.
+  discovery `credentials/authorizeCheck` in `/csc/v2/info` e
+  `auth.mode: "implicit"` in `/csc/v2/credentials/info`.
 - Integrazione **Sidetone** (`sidetone.page`) pura in Go (`--sidetone-mode approval|reply`,
   `--sidetone-token-env`/`--sidetone-token-fd`, `--sidetone-url`, `--sidetone-title`,
   `--sidetone-device`, `--approval-timeout`): supporta sia token webhook (`whk_...`) sia

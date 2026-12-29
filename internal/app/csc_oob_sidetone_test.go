@@ -452,11 +452,8 @@ func TestCSCOOBDiscoveryAndCredentialsInfo(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &cinfo); err != nil {
 		t.Fatal(err)
 	}
-	if cinfo.Auth.Mode != "explicit" || cinfo.Auth.Expression != "sidetone" || len(cinfo.Auth.Objects) != 1 {
-		t.Fatalf("unexpected OOB auth metadata: %+v", cinfo.Auth)
-	}
-	if cinfo.Auth.Objects[0].Type != "ChallengeResponseOOB" || cinfo.Auth.Objects[0].ID != "sidetone" {
-		t.Fatalf("unexpected OOB auth object: %+v", cinfo.Auth.Objects[0])
+	if cinfo.Auth.Mode != "implicit" || cinfo.Auth.Expression != "" || len(cinfo.Auth.Objects) != 0 {
+		t.Fatalf("unexpected OOB auth metadata (expected implicit without client input objects): %+v", cinfo.Auth)
 	}
 	if len(cinfo.Cert.Certificates) != 2 {
 		t.Fatalf("expected 2-cert AIA chain, got %d", len(cinfo.Cert.Certificates))
