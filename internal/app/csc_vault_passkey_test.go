@@ -876,3 +876,408 @@ func TestCSCSignerPortalPasskeyLoginAndSelfService(t *testing.T) {
 		t.Fatalf("self-service add passkey failed: %d %s", addPKRec.Code, addPKRec.Body.String())
 	}
 }
+
+func TestCSCOAuth2PKCEAndTwoTierPasskeys(t *testing.T) {
+	dir := t.TempDir()
+	const (
+		origin     = "https://aruba-csc.example.test"
+		rpID       = "aruba-csc.example.test"
+		masterKey  = "vault-master-key-oauth-pkce-0123456789"
+		adminToken = "admin-bearer-oauth-pkce-0123456789"
+		stToken    = "whk_oauth_pkce_sidetone_0123456789"
+		clientID   = "aruba-sign"
+		redirect   = "http://127.0.0.1:54321/callback"
+	)
+
+	aliceSigner := testPKIWithAIA(t, "Alice Rossi", "http://ca.example.invalid/alice.cer", false)
+	fake := newCSCFakeAruba(t, aliceSigner)
+	fake.certsByUser["alice.rossi"] = aliceSigner
+
+	mockST := newMockSidetoneServer(t, stToken)
+	stClient, err := NewSidetoneClient(SidetoneConfig{
+		BaseURL: mockST.URL(),
+		Token:   stToken,
+		Mode:    OOBModeReply,
+		Title:   "Aruba Sign",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vs, err := NewVaultStore(dir, masterKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := &CLI{
+		Out: io.Discard,
+		Err: io.Discard,
+		clientFactory: func(string) (*SOAPClient, error) {
+			return fake.client(), nil
+		},
+		revocationFetch: func(_ context.Context, _ string, _ string, _ []byte, _ string) ([]byte, error) {
+			return nil, fmt.Errorf("offline")
+		},
+	}
+	srv, err := NewCSCServer(cli, CSCServerConfig{
+		BaseURL:              origin,
+		Vault:                vs,
+		AdminToken:           adminToken,
+		StateDir:             dir,
+		Approver:             stClient,
+		SidetoneBaseURL:      mockST.URL(),
+		SidetoneTitle:        "Aruba Sign",
+		ApprovalTimeout:      180 * time.Second,
+		ApprovalPollInterval: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. /csc/v2/info advertises oauth2code when vault is enabled.
+	infoRec := cscPostJSON(t, srv, "/csc/v2/info", "", map[string]any{})
+	if infoRec.Code != http.StatusOK {
+		t.Fatalf("info failed: %d %s", infoRec.Code, infoRec.Body.String())
+	}
+	var infoResp cscInfoResponse
+	_ = json.Unmarshal(infoRec.Body.Bytes(), &infoResp)
+	hasOAuth2Code := false
+	for _, a := range infoResp.AuthType {
+		if a == "oauth2code" {
+			hasOAuth2Code = true
+		}
+	}
+	if !hasOAuth2Code {
+		t.Fatalf("expected oauth2code in /csc/v2/info authType, got %v", infoResp.AuthType)
+	}
+
+	// 2. Enroll Alice with an owner (signer) Passkey omitting Role to verify backward compatibility.
+	aliceECKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	aliceSPKI, _ := x509.MarshalPKIXPublicKey(&aliceECKey.PublicKey)
+	alicePK := fakeEncryptedPasskey(t, "pk_alice_owner_01", "Alice Owner")
+	alicePK.PublicKeySPKI = base64.RawURLEncoding.EncodeToString(aliceSPKI)
+
+	invAlice := cscPostJSON(t, srv, "/admin/api/invites", adminToken, map[string]any{"label": "Alice"})
+	var invA struct{ InviteToken string `json:"invite_token"` }
+	_ = json.Unmarshal(invAlice.Body.Bytes(), &invA)
+	enrollA := cscPostJSON(t, srv, "/enroll/"+invA.InviteToken+"/complete", "", map[string]any{
+		"aruba_username": "alice.rossi",
+		"aruba_password": "alice-password",
+		"display_name":   "Alice Rossi",
+		"passkey":        alicePK,
+	})
+	if enrollA.Code != http.StatusOK {
+		t.Fatalf("enroll Alice failed: %d %s", enrollA.Code, enrollA.Body.String())
+	}
+	// Verify empty Role defaults to signer (backward compatible with existing vault.json).
+	legacyCheck := VaultPasskey{ID: "legacy_pk", PRFSalt: alicePK.PRFSalt, EncryptedOTP: alicePK.EncryptedOTP, PublicKeySPKI: alicePK.PublicKeySPKI}
+	if legacyCheck.EffectiveRole() != PasskeyRoleSigner || !legacyCheck.CanSign() || !legacyCheck.CanLoginPortal() || !legacyCheck.CanLoginOAuth() {
+		t.Fatalf("expected empty-role passkey with PRF+SPKI to be full signer")
+	}
+
+	// 3. Alice logs into / with her signer Passkey and creates a delegate client invite.
+	beginOwner := cscPostJSON(t, srv, "/me/auth/begin", "", map[string]any{"credential_id": "alice.rossi"})
+	var beginOResp struct{ Challenge string `json:"challenge"` }
+	_ = json.Unmarshal(beginOwner.Body.Bytes(), &beginOResp)
+	cdO, adO, sigO := signWebAuthnAssertionECDSA(t, aliceECKey, origin, rpID, beginOResp.Challenge, 0x05)
+	finishOwner := cscPostJSON(t, srv, "/me/auth/finish", "", map[string]any{
+		"challenge":          beginOResp.Challenge,
+		"credential_id":      alicePK.ID,
+		"client_data_json":   cdO,
+		"authenticator_data": adO,
+		"signature":          sigO,
+	})
+	if finishOwner.Code != http.StatusOK {
+		t.Fatalf("owner login failed: %d %s", finishOwner.Code, finishOwner.Body.String())
+	}
+	var aliceSess struct{ SessionToken string `json:"session_token"` }
+	_ = json.Unmarshal(finishOwner.Body.Bytes(), &aliceSess)
+
+	// Also verify Alice can add a client Passkey directly from / without Aruba password/OTP.
+	directClientKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	directClientSPKI, _ := x509.MarshalPKIXPublicKey(&directClientKey.PublicKey)
+	directClientPK := VaultPasskey{
+		ID:            "pk_alice_direct_client",
+		Label:         "Alice MacBook",
+		Role:          PasskeyRoleClient,
+		PublicKeySPKI: base64.RawURLEncoding.EncodeToString(directClientSPKI),
+	}
+	directRec := cscPostJSON(t, srv, "/me/api/passkeys", aliceSess.SessionToken, map[string]any{"passkey": directClientPK})
+	if directRec.Code != http.StatusOK {
+		t.Fatalf("direct client passkey add failed: %d %s", directRec.Code, directRec.Body.String())
+	}
+
+	// Create delegate invite via POST /me/api/client-invites.
+	cliInvRec := cscPostJSON(t, srv, "/me/api/client-invites", aliceSess.SessionToken, map[string]any{"label": "Segreteria Darkline"})
+	if cliInvRec.Code != http.StatusOK {
+		t.Fatalf("create client invite failed: %d %s", cliInvRec.Code, cliInvRec.Body.String())
+	}
+	var cliInv struct {
+		InviteToken string `json:"invite_token"`
+		EnrollURL   string `json:"enroll_url"`
+	}
+	_ = json.Unmarshal(cliInvRec.Body.Bytes(), &cliInv)
+
+	infoInvReq := httptest.NewRequest(http.MethodGet, "/enroll/"+cliInv.InviteToken+"/info", nil)
+	infoInvRec := httptest.NewRecorder()
+	srv.ServeHTTP(infoInvRec, infoInvReq)
+	if infoInvRec.Code != http.StatusOK || !strings.Contains(infoInvRec.Body.String(), `"add_client_passkey"`) {
+		t.Fatalf("unexpected client invite info: %d %s", infoInvRec.Code, infoInvRec.Body.String())
+	}
+
+	delegateECKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	delegateSPKI, _ := x509.MarshalPKIXPublicKey(&delegateECKey.PublicKey)
+	delegatePK := VaultPasskey{
+		ID:            "pk_delegate_client_01",
+		Label:         "Segreteria Darkline",
+		PublicKeySPKI: base64.RawURLEncoding.EncodeToString(delegateSPKI),
+		// Deliberately attach PRF data to verify server strips it on client invites!
+		PRFSalt:      alicePK.PRFSalt,
+		EncryptedOTP: alicePK.EncryptedOTP,
+	}
+	enrDelRec := cscPostJSON(t, srv, "/enroll/"+cliInv.InviteToken+"/complete", "", map[string]any{"passkey": delegatePK})
+	if enrDelRec.Code != http.StatusOK {
+		t.Fatalf("delegate passkey enroll failed: %d %s", enrDelRec.Code, enrDelRec.Body.String())
+	}
+	storedAlice, _ := vs.GetUser("alice.rossi")
+	var storedDelegate *VaultPasskey
+	for i := range storedAlice.Passkeys {
+		if storedAlice.Passkeys[i].ID == delegatePK.ID {
+			storedDelegate = &storedAlice.Passkeys[i]
+		}
+	}
+	if storedDelegate == nil || storedDelegate.Role != PasskeyRoleClient || storedDelegate.PRFSalt != "" || storedDelegate.EncryptedOTP != "" {
+		t.Fatalf("expected stripped client passkey, got %+v", storedDelegate)
+	}
+
+	// 4. Strict 2-tier separation: delegate Passkey CANNOT log into / (403).
+	beginDelPortal := cscPostJSON(t, srv, "/me/auth/begin", "", map[string]any{"credential_id": "alice.rossi"})
+	var bdp struct {
+		Challenge        string   `json:"challenge"`
+		AllowCredentials []string `json:"allow_credentials"`
+	}
+	_ = json.Unmarshal(beginDelPortal.Body.Bytes(), &bdp)
+	if len(bdp.AllowCredentials) != 1 || bdp.AllowCredentials[0] != alicePK.ID {
+		t.Fatalf("expected only owner signer passkey in /me/auth/begin allow_credentials, got %v", bdp.AllowCredentials)
+	}
+	cdDP, adDP, sigDP := signWebAuthnAssertionECDSA(t, delegateECKey, origin, rpID, bdp.Challenge, 0x05)
+	finishDelPortal := cscPostJSON(t, srv, "/me/auth/finish", "", map[string]any{
+		"challenge":          bdp.Challenge,
+		"credential_id":      delegatePK.ID,
+		"client_data_json":   cdDP,
+		"authenticator_data": adDP,
+		"signature":          sigDP,
+	})
+	if finishDelPortal.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when delegate passkey logs into /, got %d: %s", finishDelPortal.Code, finishDelPortal.Body.String())
+	}
+
+	// 5. OAuth2 PKCE authorize rejects non-loopback redirect_uri (zero open-redirect risk).
+	verifierBytes := make([]byte, 32)
+	_, _ = rand.Read(verifierBytes)
+	verifier := base64.RawURLEncoding.EncodeToString(verifierBytes)
+	chSum := sha256.Sum256([]byte(verifier))
+	codeChallenge := base64.RawURLEncoding.EncodeToString(chSum[:])
+	const state = "csrf-state-xyz-123"
+
+	badRedir := httptest.NewRecorder()
+	srv.ServeHTTP(badRedir, httptest.NewRequest(http.MethodGet, "/oauth2/authorize?response_type=code&client_id="+clientID+"&redirect_uri="+url.QueryEscape("https://evil.example/cb")+"&code_challenge="+codeChallenge+"&code_challenge_method=S256&state="+state, nil))
+	if badRedir.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting non-loopback redirect_uri, got %d", badRedir.Code)
+	}
+
+	// Valid GET /oauth2/authorize serves HTML with strict CSP.
+	authPageURL := "/oauth2/authorize?response_type=code&client_id=" + url.QueryEscape(clientID) +
+		"&redirect_uri=" + url.QueryEscape(redirect) +
+		"&scope=service&code_challenge=" + url.QueryEscape(codeChallenge) +
+		"&code_challenge_method=S256&state=" + url.QueryEscape(state)
+	authPageRec := httptest.NewRecorder()
+	srv.ServeHTTP(authPageRec, httptest.NewRequest(http.MethodGet, authPageURL, nil))
+	if authPageRec.Code != http.StatusOK || !strings.Contains(authPageRec.Body.String(), `data-page="oauth_authorize"`) || !strings.Contains(authPageRec.Header().Get("Content-Security-Policy"), "script-src 'self'") {
+		t.Fatalf("unexpected GET /oauth2/authorize: code=%d csp=%q", authPageRec.Code, authPageRec.Header().Get("Content-Security-Policy"))
+	}
+
+	// Delegate authorizes Darkline via OAuth2 PKCE + Passkey.
+	oaBegin := cscPostJSON(t, srv, "/oauth2/authorize/begin", "", map[string]any{"credential_id": "alice.rossi"})
+	var oab struct {
+		Challenge        string   `json:"challenge"`
+		AllowCredentials []string `json:"allow_credentials"`
+	}
+	_ = json.Unmarshal(oaBegin.Body.Bytes(), &oab)
+	if len(oab.AllowCredentials) != 3 {
+		t.Fatalf("expected all 3 login-capable passkeys (1 signer + 2 client) in OAuth2 allow_credentials, got %v", oab.AllowCredentials)
+	}
+	cdOA, adOA, sigOA := signWebAuthnAssertionECDSA(t, delegateECKey, origin, rpID, oab.Challenge, 0x05)
+	oaFinish := cscPostJSON(t, srv, "/oauth2/authorize/finish", "", map[string]any{
+		"challenge":             oab.Challenge,
+		"credential_id":         delegatePK.ID,
+		"client_data_json":      cdOA,
+		"authenticator_data":    adOA,
+		"signature":             sigOA,
+		"client_id":             clientID,
+		"redirect_uri":          redirect,
+		"code_challenge":        codeChallenge,
+		"code_challenge_method": "S256",
+		"state":                 state,
+		"scope":                 "service",
+	})
+	if oaFinish.Code != http.StatusOK {
+		t.Fatalf("oauth2/authorize/finish failed: %d %s", oaFinish.Code, oaFinish.Body.String())
+	}
+	var oaf struct {
+		RedirectURL  string `json:"redirect_url"`
+		CredentialID string `json:"credential_id"`
+		PasskeyRole  string `json:"passkey_role"`
+	}
+	_ = json.Unmarshal(oaFinish.Body.Bytes(), &oaf)
+	redirParsed, err := url.Parse(oaf.RedirectURL)
+	if err != nil || redirParsed.Query().Get("state") != state || redirParsed.Query().Get("code") == "" || oaf.PasskeyRole != PasskeyRoleClient {
+		t.Fatalf("unexpected oauth2 redirect_url/meta: %+v", oaf)
+	}
+	code := redirParsed.Query().Get("code")
+
+	postForm := func(values url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/oauth2/token", strings.NewReader(values.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Wrong PKCE verifier MUST fail.
+	badVerifier := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	badTokRec := postForm(url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"client_id":     {clientID},
+		"redirect_uri":  {redirect},
+		"code_verifier": {badVerifier},
+	})
+	if badTokRec.Code != http.StatusBadRequest || !strings.Contains(badTokRec.Body.String(), "invalid_grant") {
+		t.Fatalf("expected 400 invalid_grant on wrong PKCE verifier, got %d: %s", badTokRec.Code, badTokRec.Body.String())
+	}
+
+	// Because code is single-use and consumed on first exchange attempt, run a fresh authorize for the valid exchange + replay test.
+	oaBegin2 := cscPostJSON(t, srv, "/oauth2/authorize/begin", "", map[string]any{})
+	var oab2 struct{ Challenge string `json:"challenge"` }
+	_ = json.Unmarshal(oaBegin2.Body.Bytes(), &oab2)
+	cdOA2, adOA2, sigOA2 := signWebAuthnAssertionECDSA(t, delegateECKey, origin, rpID, oab2.Challenge, 0x05)
+	oaFinish2 := cscPostJSON(t, srv, "/oauth2/authorize/finish", "", map[string]any{
+		"challenge":             oab2.Challenge,
+		"credential_id":         delegatePK.ID,
+		"client_data_json":      cdOA2,
+		"authenticator_data":    adOA2,
+		"signature":             sigOA2,
+		"client_id":             clientID,
+		"redirect_uri":          redirect,
+		"code_challenge":        codeChallenge,
+		"code_challenge_method": "S256",
+		"state":                 state,
+		"scope":                 "service",
+	})
+	var oaf2 struct{ RedirectURL string `json:"redirect_url"` }
+	_ = json.Unmarshal(oaFinish2.Body.Bytes(), &oaf2)
+	rp2, _ := url.Parse(oaf2.RedirectURL)
+	code2 := rp2.Query().Get("code")
+
+	tokRec := postForm(url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code2},
+		"client_id":     {clientID},
+		"redirect_uri":  {redirect},
+		"code_verifier": {verifier},
+	})
+	if tokRec.Code != http.StatusOK {
+		t.Fatalf("oauth2/token authorization_code failed: %d %s", tokRec.Code, tokRec.Body.String())
+	}
+	var tokResp cscOAuthTokenResponse
+	_ = json.Unmarshal(tokRec.Body.Bytes(), &tokResp)
+	if tokResp.AccessToken == "" || tokResp.RefreshToken == "" {
+		t.Fatalf("expected access_token and refresh_token, got %+v", tokResp)
+	}
+
+	// Replay of the same code MUST fail.
+	replayTok := postForm(url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code2},
+		"client_id":     {clientID},
+		"redirect_uri":  {redirect},
+		"code_verifier": {verifier},
+	})
+	if replayTok.Code != http.StatusBadRequest || !strings.Contains(replayTok.Body.String(), "invalid_grant") {
+		t.Fatalf("expected 400 invalid_grant on code replay, got %d: %s", replayTok.Code, replayTok.Body.String())
+	}
+
+	// Delegate access token can list Alice's credential and start OOB authorize,
+	// while /oob/<tx>/data exposes ONLY Alice's signer Passkey (never client Passkeys!).
+	listDel := cscPostJSON(t, srv, "/csc/v2/credentials/list", tokResp.AccessToken, map[string]any{})
+	if listDel.Code != http.StatusOK || !strings.Contains(listDel.Body.String(), `"alice.rossi"`) {
+		t.Fatalf("delegate credentials/list failed: %d %s", listDel.Code, listDel.Body.String())
+	}
+	digest := sha256.Sum256([]byte("fattura-delegata.pdf"))
+	authDel := cscPostJSON(t, srv, "/csc/v2/credentials/authorize", tokResp.AccessToken, map[string]any{
+		"credentialID":     "alice.rossi",
+		"numSignatures":    1,
+		"hashes":           []string{base64.StdEncoding.EncodeToString(digest[:])},
+		"hashAlgorithmOID": oidSHA256,
+		"description":      "fattura-delegata.pdf",
+	})
+	if authDel.Code != http.StatusAccepted {
+		t.Fatalf("delegate authorize expected 202, got %d: %s", authDel.Code, authDel.Body.String())
+	}
+	ev := mockST.last()
+	txPath := strings.TrimPrefix(ev.URL, origin)
+	oobReq := httptest.NewRequest(http.MethodGet, txPath+"/data", nil)
+	oobRec := httptest.NewRecorder()
+	srv.ServeHTTP(oobRec, oobReq)
+	var oobData struct {
+		Passkeys []VaultPasskey `json:"passkeys"`
+	}
+	_ = json.Unmarshal(oobRec.Body.Bytes(), &oobData)
+	if len(oobData.Passkeys) != 1 || oobData.Passkeys[0].ID != alicePK.ID {
+		t.Fatalf("expected /oob/data to expose ONLY owner signer passkey, got %+v", oobData.Passkeys)
+	}
+
+	// Refresh token rotation.
+	refRec := postForm(url.Values{
+		"grant_type":    {"refresh_token"},
+		"client_id":     {clientID},
+		"refresh_token": {tokResp.RefreshToken},
+	})
+	if refRec.Code != http.StatusOK {
+		t.Fatalf("refresh_token failed: %d %s", refRec.Code, refRec.Body.String())
+	}
+	var refResp cscOAuthTokenResponse
+	_ = json.Unmarshal(refRec.Body.Bytes(), &refResp)
+	if refResp.AccessToken == "" || refResp.RefreshToken == "" || refResp.RefreshToken == tokResp.RefreshToken {
+		t.Fatalf("expected rotated refresh_token and new access_token, got %+v", refResp)
+	}
+	oldRefRec := postForm(url.Values{
+		"grant_type":    {"refresh_token"},
+		"client_id":     {clientID},
+		"refresh_token": {tokResp.RefreshToken},
+	})
+	if oldRefRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected old rotated refresh_token to fail, got %d", oldRefRec.Code)
+	}
+
+	// Instant revocation: Alice deletes the delegate's client Passkey ->
+	// BOTH active access_token AND rotated refresh_token stop working immediately!
+	delPKReq := httptest.NewRequest(http.MethodDelete, "/me/api/passkeys/"+delegatePK.ID, nil)
+	delPKReq.Header.Set("Authorization", "Bearer "+aliceSess.SessionToken)
+	delPKRec := httptest.NewRecorder()
+	srv.ServeHTTP(delPKRec, delPKReq)
+	if delPKRec.Code != http.StatusOK {
+		t.Fatalf("revoke delegate passkey failed: %d %s", delPKRec.Code, delPKRec.Body.String())
+	}
+	revokedList := cscPostJSON(t, srv, "/csc/v2/credentials/list", refResp.AccessToken, map[string]any{})
+	if revokedList.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on access_token after passkey removal, got %d", revokedList.Code)
+	}
+	revokedRef := postForm(url.Values{
+		"grant_type":    {"refresh_token"},
+		"client_id":     {clientID},
+		"refresh_token": {refResp.RefreshToken},
+	})
+	if revokedRef.Code != http.StatusBadRequest || !strings.Contains(revokedRef.Body.String(), "invalid_grant") {
+		t.Fatalf("expected 400 invalid_grant on refresh_token after passkey removal, got %d: %s", revokedRef.Code, revokedRef.Body.String())
+	}
+}

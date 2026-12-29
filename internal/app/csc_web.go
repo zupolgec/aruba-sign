@@ -111,7 +111,11 @@ func (s *CSCServer) handleOOBData(w http.ResponseWriter, _ *http.Request, txToke
 	needsPassword := false
 	if s.cfg.Vault != nil {
 		if u, found := s.cfg.Vault.GetUser(info.CredentialID); found {
-			passkeys = u.Passkeys
+			for _, pk := range u.Passkeys {
+				if pk.CanSign() {
+					passkeys = append(passkeys, pk)
+				}
+			}
 			needsPassword = u.ArubaPassword == ""
 			if u.DisplayName != "" {
 				displayName = u.DisplayName
@@ -199,8 +203,14 @@ func (s *CSCServer) handleEnrollRoutes(w http.ResponseWriter, r *http.Request) {
 			writeCSCError(w, http.StatusNotFound, "not_found", "invito non valido, già usato o scaduto")
 			return
 		}
+		mode := "new_user"
+		if inv.Kind == "add_client_passkey" {
+			mode = "add_client_passkey"
+		} else if inv.TargetCredID != "" {
+			mode = "add_passkey"
+		}
 		writeCSCJSON(w, http.StatusOK, map[string]any{
-			"mode":                 ternaryStr(inv.TargetCredID == "", "new_user", "add_passkey"),
+			"mode":                 mode,
 			"target_credential_id": inv.TargetCredID,
 			"label":                inv.Label,
 			"expires_at":           inv.ExpiresAt.UTC().Format(time.RFC3339),
@@ -241,9 +251,14 @@ func (s *CSCServer) handleEnrollComplete(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// Validate optional Passkey PRF payload shape (never plaintext otpauth://!)
-	// and extract optional SPKI public key for Signer Portal login.
+	// Force Passkey role from invite kind so a client invite can never create
+	// a signer Passkey (or vice versa), then validate & extract SPKI.
 	if req.Passkey != nil {
+		if inv.Kind == "add_client_passkey" {
+			req.Passkey.Role = PasskeyRoleClient
+		} else {
+			req.Passkey.Role = PasskeyRoleSigner
+		}
 		if err := normalizeVaultPasskeyInput(req.Passkey); err != nil {
 			writeCSCError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
@@ -260,10 +275,13 @@ func (s *CSCServer) handleEnrollComplete(w http.ResponseWriter, r *http.Request,
 			writeCSCError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
+		mode := ternaryStr(inv.Kind == "add_client_passkey", "add_client_passkey", "add_passkey")
 		writeCSCJSON(w, http.StatusOK, map[string]any{
-			"ok":   true,
-			"mode": "add_passkey",
-			"user": summary,
+			"ok":            true,
+			"mode":          mode,
+			"user":          summary,
+			"csc_url":       s.cfg.BaseURL,
+			"credential_id": summary.CredentialID,
 		})
 		return
 	}
@@ -362,6 +380,33 @@ func normalizeVaultPasskeyInput(pk *VaultPasskey) error {
 	if len(pk.ID) < 8 || len(pk.ID) > 512 {
 		return fail(2, "passkey", "credential ID passkey non valido")
 	}
+	role := pk.EffectiveRole()
+	pk.Role = role
+
+	spkiDER, alg, err := extractPasskeySPKI(pk.PublicKeySPKI, pk.AttestationObject)
+	if err != nil {
+		return fail(2, "passkey", err.Error())
+	}
+	// Never persist raw attestationObject on disk.
+	pk.AttestationObject = ""
+	if len(spkiDER) > 0 {
+		pk.PublicKeySPKI = base64.RawURLEncoding.EncodeToString(spkiDER)
+		pk.PublicKeyAlg = alg
+	} else {
+		pk.PublicKeySPKI = ""
+		pk.PublicKeyAlg = 0
+	}
+
+	if role == PasskeyRoleClient {
+		if len(spkiDER) == 0 {
+			return fail(2, "passkey", "chiave pubblica SPKI obbligatoria per le Passkey di accesso client/delegato")
+		}
+		// Never store PRF salts or encrypted secrets on client-only Passkeys.
+		pk.PRFSalt = ""
+		pk.EncryptedOTP = ""
+		return nil
+	}
+
 	salt, err := base64.RawURLEncoding.DecodeString(pk.PRFSalt)
 	if err != nil || len(salt) != 32 {
 		return fail(2, "passkey", "prf_salt non valido (attesi 32 byte base64url)")
@@ -375,20 +420,186 @@ func normalizeVaultPasskeyInput(pk *VaultPasskey) error {
 	if strings.Contains(strings.ToLower(pk.EncryptedOTP), "otpauth") || strings.Contains(strings.ToLower(string(blob)), "otpauth://") {
 		return fail(2, "passkey", "il seed OTP deve essere cifrato lato client con Passkey PRF, mai inviato in chiaro")
 	}
-	spkiDER, alg, err := extractPasskeySPKI(pk.PublicKeySPKI, pk.AttestationObject)
-	if err != nil {
-		return fail(2, "passkey", err.Error())
-	}
-	if len(spkiDER) > 0 {
-		pk.PublicKeySPKI = base64.RawURLEncoding.EncodeToString(spkiDER)
-		pk.PublicKeyAlg = alg
-	} else {
-		pk.PublicKeySPKI = ""
-		pk.PublicKeyAlg = 0
-	}
-	// Never persist raw attestationObject on disk.
-	pk.AttestationObject = ""
 	return nil
+}
+
+// --- OAuth 2.0 Authorization Code + PKCE (S256) Browser Login (/oauth2/authorize) ---
+
+func validateOAuthAuthorizeParams(responseType, clientID, redirectURI, codeChallengeMethod, codeChallenge, scope string) (*url.URL, string, error) {
+	if responseType != "code" {
+		return nil, "", fail(2, "invalid_request", "response_type deve essere code")
+	}
+	clientID = strings.TrimSpace(clientID)
+	if clientID == "" || len(clientID) > 128 {
+		return nil, "", fail(2, "invalid_request", "client_id mancante o non valido")
+	}
+	u, err := validateOAuthLoopbackRedirectURI(redirectURI)
+	if err != nil {
+		return nil, "", fail(2, "invalid_request", err.Error())
+	}
+	if err := validatePKCEChallenge(codeChallengeMethod, codeChallenge); err != nil {
+		return nil, "", fail(2, "invalid_request", err.Error())
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		scope = "service"
+	}
+	if scope != "service" {
+		return nil, "", fail(2, "invalid_scope", "solo scope=service è supportato su /oauth2/authorize")
+	}
+	return u, scope, nil
+}
+
+func (s *CSCServer) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Vault == nil || s.signerAuth == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeCSCError(w, http.StatusMethodNotAllowed, "invalid_request", "metodo HTTP non consentito")
+		return
+	}
+	q := r.URL.Query()
+	if _, _, err := validateOAuthAuthorizeParams(
+		q.Get("response_type"),
+		q.Get("client_id"),
+		q.Get("redirect_uri"),
+		q.Get("code_challenge_method"),
+		q.Get("code_challenge"),
+		q.Get("scope"),
+	); err != nil {
+		setWebSecurityHeaders(w)
+		writeCSCError(w, http.StatusBadRequest, "invalid_request", safeError(err))
+		return
+	}
+	writeWebHTML(w, http.StatusOK, cscOAuthAuthorizeHTML)
+}
+
+func (s *CSCServer) handleOAuthAuthorizeSub(w http.ResponseWriter, r *http.Request) {
+	setWebSecurityHeaders(w)
+	if s.cfg.Vault == nil || s.signerAuth == nil {
+		http.NotFound(w, r)
+		return
+	}
+	sub := strings.Trim(strings.TrimPrefix(r.URL.Path, "/oauth2/authorize"), "/")
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeCSCError(w, http.StatusMethodNotAllowed, "invalid_request", "metodo HTTP non consentito")
+		return
+	}
+
+	switch sub {
+	case "begin":
+		var req struct {
+			CredentialID string `json:"credential_id"`
+		}
+		if err := decodeCSCJSON(w, r, true, &req); err != nil {
+			writeCSCError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		targetCredID := strings.TrimSpace(req.CredentialID)
+		ch, err := s.signerAuth.newChallenge(targetCredID)
+		if err != nil {
+			writeCSCError(w, http.StatusInternalServerError, "server_error", "impossibile generare challenge WebAuthn")
+			return
+		}
+		_, rpID := s.webAuthnOrigin(r)
+		allow := []string{}
+		if targetCredID != "" {
+			if u, ok := s.cfg.Vault.GetUser(targetCredID); ok {
+				for _, pk := range u.Passkeys {
+					if pk.CanLoginOAuth() {
+						allow = append(allow, pk.ID)
+					}
+				}
+			}
+		}
+		writeCSCJSON(w, http.StatusOK, map[string]any{
+			"challenge":         ch,
+			"rp_id":             rpID,
+			"allow_credentials": allow,
+		})
+		return
+
+	case "finish":
+		var req struct {
+			Challenge           string `json:"challenge"`
+			CredentialID        string `json:"credential_id"` // Passkey WebAuthn rawId (base64url)
+			ClientDataJSON      string `json:"client_data_json"`
+			AuthenticatorData   string `json:"authenticator_data"`
+			Signature           string `json:"signature"`
+			ClientID            string `json:"client_id"`
+			RedirectURI         string `json:"redirect_uri"`
+			CodeChallenge       string `json:"code_challenge"`
+			CodeChallengeMethod string `json:"code_challenge_method"`
+			State               string `json:"state"`
+			Scope               string `json:"scope"`
+		}
+		if err := decodeCSCJSON(w, r, false, &req); err != nil {
+			writeCSCError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		redirURL, scope, err := validateOAuthAuthorizeParams(
+			"code",
+			req.ClientID,
+			req.RedirectURI,
+			req.CodeChallengeMethod,
+			req.CodeChallenge,
+			req.Scope,
+		)
+		if err != nil {
+			writeCSCError(w, http.StatusBadRequest, "invalid_request", safeError(err))
+			return
+		}
+		ch, ok := s.signerAuth.consumeChallenge(strings.TrimSpace(req.Challenge))
+		if !ok {
+			writeCSCError(w, http.StatusUnauthorized, "invalid_request", "challenge WebAuthn scaduta o non valida; riprova")
+			return
+		}
+		u, pk, found := s.cfg.Vault.FindUserByPasskeyID(strings.TrimSpace(req.CredentialID))
+		if !found {
+			writeCSCError(w, http.StatusUnauthorized, "access_denied", "Passkey non riconosciuta su questo server")
+			return
+		}
+		if ch.TargetCredID != "" && u.CredentialID != ch.TargetCredID {
+			writeCSCError(w, http.StatusUnauthorized, "access_denied", "la Passkey selezionata non corrisponde al firmatario indicato")
+			return
+		}
+		if !pk.CanLoginOAuth() {
+			writeCSCError(w, http.StatusUnauthorized, "access_denied", "Passkey senza chiave pubblica di login: registrane una nuova dall'Area Firmatario")
+			return
+		}
+		spkiDER, err := base64.RawURLEncoding.DecodeString(pk.PublicKeySPKI)
+		if err != nil {
+			writeCSCError(w, http.StatusInternalServerError, "server_error", "chiave pubblica Passkey corrotta")
+			return
+		}
+		origin, _ := s.webAuthnOrigin(r)
+		if err := verifyWebAuthnAssertion(origin, ch.Challenge, spkiDER, req.ClientDataJSON, req.AuthenticatorData, req.Signature); err != nil {
+			writeCSCError(w, http.StatusUnauthorized, "access_denied", err.Error())
+			return
+		}
+		code, err := s.tokens.issueAuthCode(strings.TrimSpace(req.ClientID), strings.TrimSpace(req.RedirectURI), strings.TrimSpace(req.CodeChallenge), u.CredentialID, pk.ID, scope)
+		if err != nil {
+			writeCSCError(w, http.StatusServiceUnavailable, "temporarily_unavailable", err.Error())
+			return
+		}
+		rq := redirURL.Query()
+		rq.Set("code", code)
+		if req.State != "" {
+			rq.Set("state", req.State)
+		}
+		redirURL.RawQuery = rq.Encode()
+		writeCSCJSON(w, http.StatusOK, map[string]any{
+			"redirect_url":  redirURL.String(),
+			"credential_id": u.CredentialID,
+			"passkey_role":  pk.EffectiveRole(),
+		})
+		return
+	}
+
+	writeCSCError(w, http.StatusNotFound, "not_found", "endpoint OAuth2 sconosciuto")
 }
 
 // --- Self-service Signer Portal (/, /me/auth/..., /me/api/...) ---
@@ -485,7 +696,7 @@ func (s *CSCServer) handleMeAuth(w http.ResponseWriter, r *http.Request) {
 		if targetCredID != "" {
 			if u, ok := s.cfg.Vault.GetUser(targetCredID); ok {
 				for _, pk := range u.Passkeys {
-					if pk.PublicKeySPKI != "" {
+					if pk.CanLoginPortal() {
 						allow = append(allow, pk.ID)
 					}
 				}
@@ -522,6 +733,10 @@ func (s *CSCServer) handleMeAuth(w http.ResponseWriter, r *http.Request) {
 		}
 		if ch.TargetCredID != "" && u.CredentialID != ch.TargetCredID {
 			writeCSCError(w, http.StatusUnauthorized, "access_denied", "la Passkey selezionata non corrisponde al firmatario indicato")
+			return
+		}
+		if pk.EffectiveRole() == PasskeyRoleClient {
+			writeCSCError(w, http.StatusForbidden, "access_denied", "Questa è una Passkey di solo accesso client (Darkline). Per accedere all'Area Firmatario usa una Passkey Titolare.")
 			return
 		}
 		if pk.PublicKeySPKI == "" {
@@ -642,7 +857,8 @@ func (s *CSCServer) handleMeAPI(w http.ResponseWriter, r *http.Request, credID s
 			writeCSCError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
-		summary, err := s.cfg.Vault.AddPasskeyDirect(credID, *req.Passkey, true)
+		clearPassword := req.Passkey.EffectiveRole() == PasskeyRoleSigner
+		summary, err := s.cfg.Vault.AddPasskeyDirect(credID, *req.Passkey, clearPassword)
 		if err != nil {
 			writeCSCError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
@@ -650,6 +866,32 @@ func (s *CSCServer) handleMeAPI(w http.ResponseWriter, r *http.Request, credID s
 		writeCSCJSON(w, http.StatusOK, map[string]any{
 			"ok":   true,
 			"user": summary,
+		})
+		return
+
+	case sub == "client-invites" && r.Method == http.MethodPost:
+		var req struct {
+			Label      string `json:"label"`
+			TTLMinutes int    `json:"ttl_minutes"`
+		}
+		if err := decodeCSCJSON(w, r, true, &req); err != nil {
+			writeCSCError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+		ttl := vaultDefaultInviteTTL
+		if req.TTLMinutes > 0 && req.TTLMinutes <= 60 {
+			ttl = time.Duration(req.TTLMinutes) * time.Minute
+		}
+		tok, exp, err := s.cfg.Vault.CreateClientPasskeyInvite(credID, req.Label, ttl)
+		if err != nil {
+			writeCSCError(w, http.StatusBadRequest, "invalid_request", safeError(err))
+			return
+		}
+		enrollURL := strings.TrimRight(s.cfg.BaseURL, "/") + "/enroll/" + tok
+		writeCSCJSON(w, http.StatusOK, map[string]any{
+			"invite_token": tok,
+			"enroll_url":   enrollURL,
+			"expires_at":   exp.UTC().Format(time.RFC3339),
 		})
 		return
 
@@ -925,19 +1167,32 @@ const cscSignerHTML = `<!doctype html><html lang="it"><head><meta charset="utf-8
     <div id="guide-box"></div>
   </details>
 
-  <h2>Passkey (Face ID / 1Password)</h2>
-  <p>Le nuove Passkey abilitano sia il <b>login</b> su questa pagina sia l'<b>approvazione 1-tap zero-knowledge</b> delle firme.</p>
-  <div id="pks-list"></div>
+  <h2>Passkey Titolare (Firma + Gestione)</h2>
+  <p>Zero-knowledge WebAuthn PRF: cifra password Aruba e seed TOTP sul tuo dispositivo. È l'unica abilitata ad <b>approvare le firme</b> e a gestire questa pagina.</p>
+  <div id="signer-pks-list"></div>
   <details id="add-pk-details">
-    <summary>+ Aggiungi nuova Passkey</summary>
+    <summary>+ Aggiungi nuova Passkey Titolare</summary>
     <label for="me-pk-label">Nome Passkey</label>
     <input id="me-pk-label" value="1Password / iCloud Passkey">
     <label for="me-aruba-pass">Password firma remota Aruba (cifrata solo nella Passkey)</label>
     <input id="me-aruba-pass" type="password" autocomplete="current-password">
     <label for="me-otp-uri">URI otpauth://totp/... (cifrato solo nella Passkey)</label>
     <input id="me-otp-uri" type="password" autocomplete="off" placeholder="otpauth://totp/Aruba?secret=...&algorithm=SHA256&digits=8&period=30">
-    <button id="btn-add-pk" class="btn-primary">Registra Passkey con Face ID / 1Password</button>
+    <button id="btn-add-pk" class="btn-primary">Registra Passkey Titolare con Face ID / 1Password</button>
   </details>
+
+  <h2>Accesso Darkline / Delegati (solo login, nessuna firma)</h2>
+  <p>Salva <b>solo la chiave pubblica</b> (zero password e zero seed OTP): serve per accedere in 1-tap su Darkline (<b>Browser / OAuth2 PKCE</b>) e inviare richieste di firma. Ogni firma richiede comunque la tua approvazione via Sidetone + Passkey Titolare.</p>
+  <div id="client-pks-list"></div>
+  <label for="me-client-pk-label">Nome dispositivo o delegato</label>
+  <input id="me-client-pk-label" placeholder="es. Darkline Mac, Segreteria" value="Darkline">
+  <button id="btn-add-client-pk" class="btn-primary">+ Registra questo dispositivo (solo login Darkline)</button>
+  <button id="btn-new-client-invite" class="btn-ghost">+ Crea link invito delegato (15 min)</button>
+  <div id="client-invite-out" class="hidden">
+    <h2>Link invito delegato monouso (solo accesso Darkline)</h2>
+    <div id="client-invite-url" class="secret-box"></div>
+    <button id="btn-copy-client-invite" class="btn-ghost">Copia link invito</button>
+  </div>
 
   <h2>Notifiche Sidetone</h2>
   <p id="st-status"></p>
@@ -955,6 +1210,21 @@ const cscSignerHTML = `<!doctype html><html lang="it"><head><meta charset="utf-8
   <button id="btn-me-logout" class="btn-ghost">Esci</button>
 </div>
 
+<div id="msg" class="msg"></div>
+</div></div><script src="/oob/app.js"></script></body></html>`
+
+const cscOAuthAuthorizeHTML = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Aruba Sign CSC — Autorizza accesso Darkline</title><style>` + cscBaseCSS + `</style></head><body data-page="oauth_authorize"><div class="wrap"><div class="card">
+<h1>Autorizza accesso client CSC</h1>
+<p id="subtitle">Un client sta richiedendo l'accesso per inviare richieste di firma.</p>
+<div id="oauth-details" class="kv"></div>
+<p>Questa autorizzazione consente <b>solo di collegare il client e inviare richieste di firma</b>. Ogni singola firma richiede comunque l'approvazione esplicita del titolare tramite Sidetone + Passkey Titolare.</p>
+<button id="btn-oauth-allow" class="btn-primary">Autorizza con Passkey (Face ID / 1Password)</button>
+<details>
+  <summary>Specifica username / Credential ID (opzionale)</summary>
+  <label for="oauth-cred-id">Username / Credential ID</label>
+  <input id="oauth-cred-id" autocomplete="username" placeholder="lascia vuoto per Passkey automatica">
+</details>
+<button id="btn-oauth-deny" class="btn-danger">Annulla</button>
 <div id="msg" class="msg"></div>
 </div></div><script src="/oob/app.js"></script></body></html>`
 
@@ -1008,9 +1278,15 @@ const cscEnrollHTML = `<!doctype html><html lang="it"><head><meta charset="utf-8
   <button id="btn-enroll-pk" class="btn-primary">Registra Passkey (Face ID) e salva</button>
   <button id="btn-enroll-nopk" class="btn-ghost">Salva senza Passkey (solo OTP manuale/reply)</button>
 </div>
+<div id="client-pk-wrap" class="hidden">
+  <p>Questa Passkey salva <b>solo la chiave pubblica</b> (nessuna password Aruba e nessun seed TOTP): abilita esclusivamente il login su <b>Darkline (Browser / OAuth2 PKCE)</b> e l'invio di richieste di firma.</p>
+  <label for="client-pk-label">Nome dispositivo o delegato</label>
+  <input id="client-pk-label" value="Darkline">
+  <button id="btn-enroll-client-pk" class="btn-primary">Registra Passkey di accesso Darkline</button>
+</div>
 <div id="done-wrap" class="hidden">
   <div id="done-box"></div>
-  <a href="/" class="btn-link">Vai alla tua Area Firmatario (/) →</a>
+  <a id="done-portal-link" href="/" class="btn-link">Vai alla tua Area Firmatario (/) →</a>
 </div>
 <div id="msg" class="msg"></div>
 </div></div><script src="/oob/app.js"></script></body></html>`
@@ -1190,7 +1466,39 @@ async function createPasskeyAndEncryptOTP(userName,displayName,label,otpURI,arub
     const attBytes=toBytes(cred.response?.attestationObject);
     if(attBytes&&attBytes.byteLength>0)attObj=b64uEnc(attBytes);
   }catch{}
-  return{id:b64uEnc(rawIdBytes),label:label||"Passkey",prf_salt:b64uEnc(prfSalt),encrypted_otp:encrypted,public_key_spki:pubKeySPKI,attestation_object:attObj};
+  return{id:b64uEnc(rawIdBytes),label:label||"Passkey",role:"signer",prf_salt:b64uEnc(prfSalt),encrypted_otp:encrypted,public_key_spki:pubKeySPKI,attestation_object:attObj};
+}
+async function createClientPasskey(userName,displayName,label){
+  if(!window.PublicKeyCredential||!navigator.credentials)throw new Error("WebAuthn non supportato su questo browser");
+  const challenge=crypto.getRandomValues(new Uint8Array(32));
+  const userId=crypto.getRandomValues(new Uint8Array(16));
+  const cred=await navigator.credentials.create({
+    publicKey:{
+      challenge,
+      rp:{id:location.hostname,name:"Aruba Sign CSC"},
+      user:{id:userId,name:userName,displayName:displayName||userName},
+      pubKeyCredParams:[{type:"public-key",alg:-7},{type:"public-key",alg:-257}],
+      authenticatorSelection:{residentKey:"preferred",userVerification:"required"},
+      timeout:120000
+    }
+  });
+  if(!cred)throw new Error("Registrazione Passkey annullata");
+  const rawIdBytes=toBytes(cred.rawId)||(cred.id?b64uDec(cred.id):null);
+  if(!rawIdBytes||!rawIdBytes.byteLength)throw new Error("ID credenziale Passkey non valido");
+  let pubKeySPKI="";
+  try{
+    if(cred.response&&typeof cred.response.getPublicKey==="function"){
+      const pkBytes=toBytes(cred.response.getPublicKey());
+      if(pkBytes&&pkBytes.byteLength>0)pubKeySPKI=b64uEnc(pkBytes);
+    }
+  }catch{}
+  let attObj="";
+  try{
+    const attBytes=toBytes(cred.response?.attestationObject);
+    if(attBytes&&attBytes.byteLength>0)attObj=b64uEnc(attBytes);
+  }catch{}
+  if(!pubKeySPKI&&!attObj)throw new Error("Chiave pubblica Passkey non ricevuta dal dispositivo");
+  return{id:b64uEnc(rawIdBytes),label:label||"Accesso Darkline",role:"client",public_key_spki:pubKeySPKI,attestation_object:attObj};
 }
 async function assertPasskeyAndComputeOTP(pk,onWait){
   if(!window.PublicKeyCredential||!navigator.credentials)throw new Error("WebAuthn non supportato su questo browser");
@@ -1272,6 +1580,7 @@ function renderCSCConfigCard(container,opts){
   const card=document.createElement("div");
   card.className="cfg-card"+(token?" highlight":"");
   card.appendChild(makeCopyField("URL Server CSC",cscURL,false));
+  card.appendChild(makeCopyField("OAuth2 Client ID (Browser PKCE)",opts.oauthClientID||"aruba-sign",false));
   if(credID)card.appendChild(makeCopyField("Credential ID",credID,false));
   if(token)card.appendChild(makeCopyField("Bearer Token / Client Secret",token,true));
   container.appendChild(card);
@@ -1294,19 +1603,23 @@ function renderCSCConfigCard(container,opts){
   };
   addStep(olDark,["In ",{tag:"b",text:"Darkline (v1.9.1+)"},", apri ",{tag:"b",text:"Impostazioni → Firma digitale / Provider CSC → Aggiungi provider"},"."]);
   addStep(olDark,[{tag:"b",text:"Server URL"},": incolla ",{tag:"code",text:cscURL},"."]);
-  addStep(olDark,[{tag:"b",text:"Autenticazione"},": scegli ",{tag:"b",text:"Bearer Token"}," e incolla ",token?"il Bearer Token qui sopra":"uno dei tuoi Bearer Token"," (in alternativa ",{tag:"b",text:"OAuth2 client_credentials"}," con Client ID ",{tag:"code",text:credID||"aruba-sign"}," e Client Secret = Bearer Token)."]);
+  addStep(olDark,[{tag:"b",text:"Metodo consigliato — Browser (OAuth2 PKCE + Passkey, zero token da incollare)"},": scegli ",{tag:"b",text:"Browser"},", inserisci ",{tag:"b",text:"Client ID"}," ",{tag:"code",text:opts.oauthClientID||"aruba-sign"}," (lascia ",{tag:"b",text:"Client secret"}," vuoto) e clicca ",{tag:"b",text:"Sign in"}," → conferma nel browser con Passkey (Titolare o Delegato)."]);
+  if(!opts.clientOnly){
+    addStep(olDark,[{tag:"b",text:"Alternativa — Bearer Token"},": scegli ",{tag:"b",text:"Bearer Token"}," e incolla ",token?"il Bearer Token qui sopra":"uno dei tuoi Bearer Token"," (oppure ",{tag:"b",text:"OAuth2 client_credentials"}," con Client ID ",{tag:"code",text:credID||"aruba-sign"}," e Client Secret = Bearer Token)."]);
+  }
   addStep(olDark,[{tag:"b",text:"Certificato / Credential ID"},": seleziona ",{tag:"code",text:credID||"il tuo username Aruba"}," (rilevato automaticamente)."]);
-  addStep(olDark,[{tag:"b",text:"Firma"},": avvia la firma del PDF → tocca la notifica ",{tag:"b",text:"Sidetone"}," su iPhone → conferma con ",{tag:"b",text:"Face ID / Passkey"}," → Darkline completa la firma automaticamente."]);
+  addStep(olDark,[{tag:"b",text:"Firma"},": avvia la firma del PDF → il titolare tocca la notifica ",{tag:"b",text:"Sidetone"}," su iPhone → conferma con ",{tag:"b",text:"Face ID / Passkey Titolare"}," → Darkline completa la firma automaticamente."]);
   paneDark.appendChild(olDark);
   container.appendChild(paneDark);
 
   const paneGen=document.createElement("div");paneGen.className="cfg-card hidden";
   paneGen.appendChild(makeCopyField("Discovery endpoint (CSC v2.0)",cscURL+"/csc/v2/info",false));
-  paneGen.appendChild(makeCopyField("OAuth2 Token URL (client_credentials)",cscURL+"/oauth2/token",false));
+  paneGen.appendChild(makeCopyField("OAuth2 Authorize URL (PKCE S256)",cscURL+"/oauth2/authorize",false));
+  paneGen.appendChild(makeCopyField("OAuth2 Token URL",cscURL+"/oauth2/token",false));
   if(credID)paneGen.appendChild(makeCopyField("OAuth2 Client ID (oppure aruba-sign)",credID,false));
   const olGen=document.createElement("ol");olGen.className="steps";
   addStep(olGen,["Compatibile con ",{tag:"b",text:"ETSI TS 119 432 / CSC API v2.0"}," (es. ",{tag:"code",text:"pyHanko"},", firmatari PDF/CAdES CSC)."]);
-  addStep(olGen,["Invia ",{tag:"code",text:"Authorization: Bearer <token>"}," oppure scambia ",{tag:"code",text:"client_id"}," + ",{tag:"code",text:"client_secret"}," su ",{tag:"code",text:"POST /oauth2/token"},"."]);
+  addStep(olGen,["Supporta ",{tag:"b",text:"OAuth 2.0 Authorization Code + PKCE (S256)"}," + ",{tag:"code",text:"refresh_token"},", ",{tag:"code",text:"client_credentials"}," e ",{tag:"code",text:"Authorization: Bearer <token>"},"."]);
   addStep(olGen,["Flusso asincrono OOB SCAL2: ",{tag:"code",text:"POST /csc/v2/credentials/authorize"}," → ",{tag:"code",text:"HTTP 202 {handle}"}," → polling su ",{tag:"code",text:"POST /csc/v2/credentials/authorizeCheck"}," → ",{tag:"code",text:"POST /csc/v2/signatures/signHash"},"."]);
   paneGen.appendChild(olGen);
   container.appendChild(paneGen);
@@ -1373,17 +1686,119 @@ async function initOOB(){
   };
 }
 
+// --- OAuth2 PKCE Browser Authorize Page (/oauth2/authorize) ---
+function initOAuthAuthorize(){
+  const sp=new URLSearchParams(location.search);
+  const clientID=sp.get("client_id")||"";
+  const redirectURI=sp.get("redirect_uri")||"";
+  const codeChallenge=sp.get("code_challenge")||"";
+  const codeChallengeMethod=sp.get("code_challenge_method")||"";
+  const state=sp.get("state")||"";
+  const scope=sp.get("scope")||"service";
+
+  const det=$("oauth-details");det.innerHTML="";
+  const addRow=(k,v)=>{const d=document.createElement("div");const b=document.createElement("b");b.textContent=k+": ";d.appendChild(b);d.appendChild(document.createTextNode(v));det.appendChild(d);};
+  addRow("Client ID",clientID);
+  addRow("Scope",scope);
+  try{const u=new URL(redirectURI);addRow("Callback locale",u.origin+u.pathname);}catch{}
+
+  $("btn-oauth-deny").onclick=()=>{
+    try{
+      const u=new URL(redirectURI);
+      if(u.protocol==="http:"&&(u.hostname==="127.0.0.1"||u.hostname==="localhost"||u.hostname==="[::1]")){
+        u.searchParams.set("error","access_denied");
+        if(state)u.searchParams.set("state",state);
+        location.replace(u.toString());
+        return;
+      }
+    }catch{}
+    showMsg("err","Autorizzazione annullata. Puoi chiudere questa scheda.");
+  };
+
+  $("btn-oauth-allow").onclick=async()=>{
+    if(!window.PublicKeyCredential||!navigator.credentials){showMsg("err","WebAuthn non supportato su questo browser.");return;}
+    $("btn-oauth-allow").disabled=true;$("btn-oauth-deny").disabled=true;
+    try{
+      showMsg("info","Conferma accesso con Face ID / 1Password…");
+      const targetCred=$("oauth-cred-id").value.trim();
+      const begin=await apiJSON("/oauth2/authorize/begin",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({credential_id:targetCred})});
+      const pkOpts={
+        challenge:b64uDec(begin.challenge),
+        rpId:begin.rp_id||location.hostname,
+        userVerification:"required",
+        timeout:120000
+      };
+      if(begin.allow_credentials&&begin.allow_credentials.length){
+        pkOpts.allowCredentials=begin.allow_credentials.map(id=>({type:"public-key",id:b64uDec(id)}));
+      }
+      const assertion=await navigator.credentials.get({publicKey:pkOpts});
+      if(!assertion)throw new Error("Accesso Passkey annullato");
+      const rawIdBytes=toBytes(assertion.rawId)||(assertion.id?b64uDec(assertion.id):null);
+      const cdBytes=toBytes(assertion.response?.clientDataJSON);
+      const adBytes=toBytes(assertion.response?.authenticatorData);
+      const sigBytes=toBytes(assertion.response?.signature);
+      if(!rawIdBytes||!cdBytes||!adBytes||!sigBytes)throw new Error("Risposta WebAuthn incompleta dal dispositivo");
+      const res=await apiJSON("/oauth2/authorize/finish",{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({
+          challenge:begin.challenge,
+          credential_id:b64uEnc(rawIdBytes),
+          client_data_json:b64uEnc(cdBytes),
+          authenticator_data:b64uEnc(adBytes),
+          signature:b64uEnc(sigBytes),
+          client_id:clientID,
+          redirect_uri:redirectURI,
+          code_challenge:codeChallenge,
+          code_challenge_method:codeChallengeMethod,
+          state,
+          scope
+        })
+      });
+      showMsg("ok","Accesso autorizzato ✓ Reindirizzamento a Darkline…");
+      location.replace(res.redirect_url);
+    }catch(e){
+      showMsg("err",e.message||"Errore autorizzazione Passkey");
+      $("btn-oauth-allow").disabled=false;$("btn-oauth-deny").disabled=false;
+    }
+  };
+}
+
 // --- Enrollment Page ---
 async function initEnroll(){
   const inv=location.pathname.replace(/^\/enroll\//,"").split("/")[0];
   let info;
   try{info=await apiJSON("/enroll/"+encodeURIComponent(inv)+"/info");}
   catch(e){$("subtitle").textContent="Invito non valido";showMsg("err",e.message);return;}
+
+  if(info.mode==="add_client_passkey"){
+    $("title").textContent="Accesso Darkline per "+info.target_credential_id;
+    $("subtitle").textContent="Registra una Passkey solo-login (delegato o secondo dispositivo).";
+    if(info.label)$("client-pk-label").value=info.label;
+    $("client-pk-wrap").classList.remove("hidden");
+    $("btn-enroll-client-pk").onclick=async()=>{
+      $("btn-enroll-client-pk").disabled=true;
+      try{
+        showMsg("info","Registra la Passkey con Face ID / 1Password…");
+        const pk=await createClientPasskey(info.target_credential_id+" (Darkline)",info.target_credential_id,$("client-pk-label").value.trim());
+        const res=await apiJSON("/enroll/"+encodeURIComponent(inv)+"/complete",{
+          method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({passkey:pk})
+        });
+        $("client-pk-wrap").classList.add("hidden");
+        $("done-wrap").classList.remove("hidden");
+        $("done-portal-link").classList.add("hidden");
+        renderCSCConfigCard($("done-box"),{cscURL:res.csc_url,credentialID:res.credential_id,clientOnly:true});
+        showMsg("ok","Passkey di accesso Darkline registrata ✓ Ora usa Browser (OAuth2 PKCE) su Darkline.");
+      }catch(e){showMsg("err",e.message);$("btn-enroll-client-pk").disabled=false;}
+    };
+    return;
+  }
+
   $("form-wrap").classList.remove("hidden");
   const isAddPK=info.mode==="add_passkey";
   if(isAddPK){
-    $("title").textContent="Aggiungi Passkey per "+info.target_credential_id;
-    $("subtitle").textContent="Cifra il tuo URI otpauth://totp/... con Face ID / Passkey.";
+    $("title").textContent="Aggiungi Passkey Titolare per "+info.target_credential_id;
+    $("subtitle").textContent="Cifra password e URI otpauth://totp/... con Face ID / Passkey.";
     $("user-fields").classList.add("hidden");
     $("btn-enroll-nopk").classList.add("hidden");
   }else{
@@ -1536,17 +1951,20 @@ function initSigner(){
       }
     }
 
-    // Passkeys
-    const pList=$("pks-list");pList.innerHTML="";
+    // Passkeys split into Titolare (signer) vs Accesso Darkline / Delegati (client)
+    const signerPKs=(u.passkeys||[]).filter(pk=>pk.role!=="client");
+    const clientPKs=(u.passkeys||[]).filter(pk=>pk.role==="client");
+
+    const sList=$("signer-pks-list");sList.innerHTML="";
     let hasLoginPK=false;
-    if(!u.passkeys||!u.passkeys.length){
-      pList.innerHTML="<p>Nessuna Passkey registrata.</p>";
+    if(!signerPKs.length){
+      sList.innerHTML="<p>Nessuna Passkey Titolare registrata.</p>";
     }else{
-      for(const pk of u.passkeys){
+      for(const pk of signerPKs){
         if(pk.can_login)hasLoginPK=true;
         const row=document.createElement("div");row.className="row flex";
         const info=document.createElement("div");
-        const b=document.createElement("b");b.textContent=pk.label||"Passkey";info.appendChild(b);
+        const b=document.createElement("b");b.textContent=pk.label||"Passkey Titolare";info.appendChild(b);
         const badge=document.createElement("span");badge.className="badge "+(pk.can_login?"ok":"warn");
         badge.textContent=pk.can_login?"Login + Firma":"Solo firma (legacy)";
         info.appendChild(badge);
@@ -1555,15 +1973,39 @@ function initSigner(){
         info.appendChild(sub);row.appendChild(info);
         const btn=document.createElement("button");btn.className="btn-danger btn-sm";btn.textContent="Rimuovi";
         btn.onclick=async()=>{
-          if(u.passkeys.length===1&&u.zero_knowledge_password&&!confirm("È la tua ultima Passkey zero-knowledge: rimuovendola dovrai inserire manualmente password e OTP finché non ne registri un'altra. Continuare?"))return;
-          else if((u.passkeys.length>1||!u.zero_knowledge_password)&&!confirm("Rimuovere la Passkey \""+(pk.label||pk.id)+"\"?"))return;
+          if(signerPKs.length===1&&u.zero_knowledge_password&&!confirm("È la tua ultima Passkey Titolare zero-knowledge: rimuovendola dovrai inserire manualmente password e OTP finché non ne registri un'altra. Continuare?"))return;
+          else if((signerPKs.length>1||!u.zero_knowledge_password)&&!confirm("Rimuovere la Passkey Titolare \""+(pk.label||pk.id)+"\"?"))return;
           try{await apiJSON("/me/api/passkeys/"+encodeURIComponent(pk.id),{method:"DELETE",headers:headers()});showMsg("ok","Passkey rimossa.");await loadProfile();}
           catch(e){showMsg("err",e.message);}
         };
-        row.appendChild(btn);pList.appendChild(row);
+        row.appendChild(btn);sList.appendChild(row);
       }
     }
     if(!hasLoginPK)$("add-pk-details").open=true;
+
+    const cList=$("client-pks-list");cList.innerHTML="";
+    if(!clientPKs.length){
+      cList.innerHTML="<p>Nessuna Passkey delegata / solo login Darkline registrata.</p>";
+    }else{
+      for(const pk of clientPKs){
+        const row=document.createElement("div");row.className="row flex";
+        const info=document.createElement("div");
+        const b=document.createElement("b");b.textContent=pk.label||"Accesso Darkline";info.appendChild(b);
+        const badge=document.createElement("span");badge.className="badge";
+        badge.textContent="Solo accesso client";
+        info.appendChild(badge);
+        const sub=document.createElement("div");sub.style.fontSize="12px";sub.style.color="var(--muted)";
+        sub.textContent="registrata il "+new Date(pk.created_at).toLocaleDateString("it-IT");
+        info.appendChild(sub);row.appendChild(info);
+        const btn=document.createElement("button");btn.className="btn-danger btn-sm";btn.textContent="Revoca";
+        btn.onclick=async()=>{
+          if(!confirm("Revocare la Passkey client \""+(pk.label||pk.id)+"\"? Le sessioni OAuth2 Darkline associate verranno terminate immediatamente."))return;
+          try{await apiJSON("/me/api/passkeys/"+encodeURIComponent(pk.id),{method:"DELETE",headers:headers()});showMsg("ok","Accesso delegato revocato immediatamente.");await loadProfile();}
+          catch(e){showMsg("err",e.message);}
+        };
+        row.appendChild(btn);cList.appendChild(row);
+      }
+    }
 
     // Sidetone
     $("st-status").textContent=(u.has_custom_sidetone?"Servizio Sidetone dedicato configurato":"Servizio Sidetone predefinito del server")+(u.sidetone_device_ids&&u.sidetone_device_ids.length?" · Device: "+u.sidetone_device_ids.join(", "):" · Tutti i dispositivi");
@@ -1648,9 +2090,40 @@ function initSigner(){
       await apiJSON("/me/api/passkeys",{method:"POST",headers:headers(),body:JSON.stringify({passkey:pk})});
       $("add-pk-details").open=false;
       await loadProfile();
-      showMsg("ok","Passkey aggiunta ✓ Ora puoi usarla anche per accedere a questa pagina.");
+      showMsg("ok","Passkey Titolare aggiunta ✓ Ora puoi usarla anche per accedere a questa pagina.");
     }catch(e){showMsg("err",e.message);}
     finally{$("btn-add-pk").disabled=false;}
+  };
+
+  $("btn-add-client-pk").onclick=async()=>{
+    const label=$("me-client-pk-label").value.trim()||"Darkline";
+    $("btn-add-client-pk").disabled=true;
+    try{
+      const u=currentProfile.user;
+      showMsg("info","Registra la Passkey solo-login con Face ID / 1Password…");
+      const pk=await createClientPasskey(u.credential_id+" (Darkline)",u.display_name||u.credential_id,label);
+      await apiJSON("/me/api/passkeys",{method:"POST",headers:headers(),body:JSON.stringify({passkey:pk})});
+      await loadProfile();
+      showMsg("ok","Passkey di accesso Darkline registrata ✓ (solo login, nessuna firma).");
+    }catch(e){showMsg("err",e.message);}
+    finally{$("btn-add-client-pk").disabled=false;}
+  };
+
+  $("btn-new-client-invite").onclick=async()=>{
+    const label=$("me-client-pk-label").value.trim()||"Delegato Darkline";
+    $("btn-new-client-invite").disabled=true;
+    try{
+      const inv=await apiJSON("/me/api/client-invites",{method:"POST",headers:headers(),body:JSON.stringify({label})});
+      $("client-invite-out").classList.remove("hidden");
+      $("client-invite-url").textContent=inv.enroll_url;
+      showMsg("ok","Link invito delegato pronto (monouso, valido 15 min).");
+    }catch(e){showMsg("err",e.message);}
+    finally{$("btn-new-client-invite").disabled=false;}
+  };
+
+  $("btn-copy-client-invite").onclick=async()=>{
+    try{await navigator.clipboard.writeText($("client-invite-url").textContent);showMsg("ok","Link invito copiato negli appunti.");}
+    catch{showMsg("err","Impossibile copiare negli appunti.");}
   };
 
   $("btn-st-test").onclick=async()=>{
@@ -1697,5 +2170,6 @@ if(page==="oob")initOOB();
 else if(page==="enroll")initEnroll();
 else if(page==="admin")initAdmin();
 else if(page==="signer")initSigner();
+else if(page==="oauth_authorize")initOAuthAuthorize();
 })();
 `

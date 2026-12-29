@@ -500,8 +500,12 @@ Verificato in automatico (`internal/app/csc_oob_sidetone_test.go`, `go test -rac
   `/admin` → `/enroll/<token>` con rifiuto seed `otpauth://` in chiaro, pagina
   `/oob/<tx>` con CSP `script-src 'self'` e WebAuthn PRF + WebCrypto TOTP,
   portale firmatario self-service `/` con verifica crittografica WebAuthn ES256/RS256
-  (sia SPKI diretto sia CBOR `attestationObject`), gestione autonoma token Darkline,
-  Passkey e Sidetone, approvazione e rifiuto end-to-end contro mock Sidetone e mock ARSS.
+  (sia SPKI diretto sia CBOR `attestationObject`), **OAuth 2.0 Authorization Code +
+  PKCE (`S256`) + `refresh_token` a rotazione** (`/oauth2/authorize`, `oauth2code` in
+  `/csc/v2/info`) con **Passkey a 2 livelli** (`signer` titolare vs `client` delegato
+  solo-login con revoca istantanea dei token alla rimozione della Passkey), gestione
+  autonoma token Darkline, Passkey e Sidetone, approvazione e rifiuto end-to-end
+  contro mock Sidetone e mock ARSS.
 - Non ancora provato live end-to-end con firma completa da Darkline iOS + approvazione
   Passkey PRF (da verificare su deploy HTTPS reale).
 

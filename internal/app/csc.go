@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +49,9 @@ const (
 	cscDefaultCertCacheTTL         = time.Hour
 	cscDefaultOAuthClientID        = "aruba-sign"
 	cscOAuthTokenTTL               = time.Hour
+	cscOAuthAuthCodeTTL            = 2 * time.Minute
+	cscOAuthRefreshTokenTTL        = 30 * 24 * time.Hour
+	cscMaxPendingAuthCodes         = 256
 	cscDefaultApprovalTimeout      = 180 * time.Second
 	cscMinApprovalTimeout          = 30 * time.Second
 	cscMaxApprovalTimeout          = 10 * time.Minute
@@ -215,10 +219,11 @@ type cscSignHashResponse struct {
 }
 
 type cscOAuthTokenResponse struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
-	ExpiresIn   int    `json:"expires_in"`
-	Scope       string `json:"scope,omitempty"`
+	AccessToken  string `json:"access_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int    `json:"expires_in"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	Scope        string `json:"scope,omitempty"`
 }
 
 // validateLoopbackListen enforces that the CSC bridge binds exclusively to a
@@ -1001,16 +1006,39 @@ func itoaSimple(n int) string {
 type oauthTokenEntry struct {
 	expiresAt    time.Time
 	scopedCredID string
+	passkeyID    string
+}
+
+type oauthAuthCodeEntry struct {
+	clientID      string
+	redirectURI   string
+	codeChallenge string
+	scopedCredID  string
+	passkeyID     string
+	scope         string
+	expiresAt     time.Time
+	consumed      bool
+}
+
+type oauthRefreshEntry struct {
+	clientID     string
+	scopedCredID string
+	passkeyID    string
+	scope        string
+	expiresAt    time.Time
 }
 
 // authTokenStore holds the static/generated Bearer token (also acting as OAuth2
-// client_secret) and any dynamically issued OAuth2 client_credentials tokens.
+// client_secret) and dynamically issued OAuth2 tokens, PKCE auth codes, and
+// rotating refresh tokens.
 type authTokenStore struct {
-	staticToken string
-	clientID    string
-	now         func() time.Time
-	mu          sync.Mutex
-	oauthTokens map[[32]byte]oauthTokenEntry
+	staticToken   string
+	clientID      string
+	now           func() time.Time
+	mu            sync.Mutex
+	oauthTokens   map[[32]byte]oauthTokenEntry
+	authCodes     map[[32]byte]*oauthAuthCodeEntry
+	refreshTokens map[[32]byte]*oauthRefreshEntry
 }
 
 func newAuthTokenStore(staticToken, clientID string, now func() time.Time) *authTokenStore {
@@ -1021,33 +1049,35 @@ func newAuthTokenStore(staticToken, clientID string, now func() time.Time) *auth
 		now = time.Now
 	}
 	return &authTokenStore{
-		staticToken: staticToken,
-		clientID:    clientID,
-		now:         now,
-		oauthTokens: map[[32]byte]oauthTokenEntry{},
+		staticToken:   staticToken,
+		clientID:      clientID,
+		now:           now,
+		oauthTokens:   map[[32]byte]oauthTokenEntry{},
+		authCodes:     map[[32]byte]*oauthAuthCodeEntry{},
+		refreshTokens: map[[32]byte]*oauthRefreshEntry{},
 	}
 }
 
-func (a *authTokenStore) validateBearer(token string) (string, bool) {
+func (a *authTokenStore) validateBearer(token string) (scopedCredID, passkeyID string, ok bool) {
 	if token == "" {
-		return "", false
+		return "", "", false
 	}
 	if a.staticToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.staticToken)) == 1 {
-		return "", true
+		return "", "", true
 	}
 	key := sha256.Sum256([]byte(token))
 	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	entry, ok := a.oauthTokens[key]
-	if !ok {
-		return "", false
+	entry, found := a.oauthTokens[key]
+	if !found {
+		return "", "", false
 	}
 	if !now.Before(entry.expiresAt) {
 		delete(a.oauthTokens, key)
-		return "", false
+		return "", "", false
 	}
-	return entry.scopedCredID, true
+	return entry.scopedCredID, entry.passkeyID, true
 }
 
 func (a *authTokenStore) validateClient(clientID, clientSecret string) bool {
@@ -1060,6 +1090,10 @@ func (a *authTokenStore) validateClient(clientID, clientSecret string) bool {
 }
 
 func (a *authTokenStore) issueOAuthToken(ttl time.Duration, scopedCredID string) (string, int, error) {
+	return a.issueOAuthTokenWithPasskey(ttl, scopedCredID, "")
+}
+
+func (a *authTokenStore) issueOAuthTokenWithPasskey(ttl time.Duration, scopedCredID, passkeyID string) (string, int, error) {
 	tok, err := randomSecretToken()
 	if err != nil {
 		return "", 0, err
@@ -1073,8 +1107,196 @@ func (a *authTokenStore) issueOAuthToken(ttl time.Duration, scopedCredID string)
 			delete(a.oauthTokens, k)
 		}
 	}
-	a.oauthTokens[key] = oauthTokenEntry{expiresAt: now.Add(ttl), scopedCredID: scopedCredID}
+	a.oauthTokens[key] = oauthTokenEntry{expiresAt: now.Add(ttl), scopedCredID: scopedCredID, passkeyID: passkeyID}
 	return tok, int(ttl.Seconds()), nil
+}
+
+func (a *authTokenStore) issueAuthCode(clientID, redirectURI, codeChallenge, scopedCredID, passkeyID, scope string) (string, error) {
+	code, err := randomSecretToken()
+	if err != nil {
+		return "", err
+	}
+	if scope == "" {
+		scope = "service"
+	}
+	key := sha256.Sum256([]byte(code))
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for k, e := range a.authCodes {
+		if e.consumed || !now.Before(e.expiresAt) {
+			delete(a.authCodes, k)
+		}
+	}
+	if len(a.authCodes) >= cscMaxPendingAuthCodes {
+		return "", errors.New("troppe richieste OAuth2 in corso")
+	}
+	a.authCodes[key] = &oauthAuthCodeEntry{
+		clientID:      clientID,
+		redirectURI:   redirectURI,
+		codeChallenge: codeChallenge,
+		scopedCredID:  scopedCredID,
+		passkeyID:     passkeyID,
+		scope:         scope,
+		expiresAt:     now.Add(cscOAuthAuthCodeTTL),
+	}
+	return code, nil
+}
+
+func (a *authTokenStore) consumeAuthCode(code, clientID, redirectURI, codeVerifier string) (scopedCredID, passkeyID, scope string, err error) {
+	if code == "" || clientID == "" || redirectURI == "" {
+		return "", "", "", errors.New("parametri authorization_code mancanti")
+	}
+	if !isValidPKCEChars(codeVerifier) {
+		return "", "", "", errors.New("code_verifier PKCE non valido")
+	}
+	key := sha256.Sum256([]byte(code))
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	entry, ok := a.authCodes[key]
+	if !ok || entry.consumed {
+		return "", "", "", errors.New("authorization code non valido o già usato")
+	}
+	entry.consumed = true
+	delete(a.authCodes, key)
+	if !now.Before(entry.expiresAt) {
+		return "", "", "", errors.New("authorization code scaduto")
+	}
+	if subtle.ConstantTimeCompare([]byte(entry.clientID), []byte(clientID)) != 1 ||
+		subtle.ConstantTimeCompare([]byte(entry.redirectURI), []byte(redirectURI)) != 1 {
+		return "", "", "", errors.New("client_id o redirect_uri non corrispondente")
+	}
+	sum := sha256.Sum256([]byte(codeVerifier))
+	computed := base64.RawURLEncoding.EncodeToString(sum[:])
+	if subtle.ConstantTimeCompare([]byte(computed), []byte(entry.codeChallenge)) != 1 {
+		return "", "", "", errors.New("verifica PKCE S256 fallita")
+	}
+	return entry.scopedCredID, entry.passkeyID, entry.scope, nil
+}
+
+func (a *authTokenStore) issueRefreshToken(clientID, scopedCredID, passkeyID, scope string, ttl time.Duration) (string, error) {
+	tok, err := randomSecretToken()
+	if err != nil {
+		return "", err
+	}
+	if scope == "" {
+		scope = "service"
+	}
+	key := sha256.Sum256([]byte(tok))
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for k, e := range a.refreshTokens {
+		if !now.Before(e.expiresAt) {
+			delete(a.refreshTokens, k)
+		}
+	}
+	a.refreshTokens[key] = &oauthRefreshEntry{
+		clientID:     clientID,
+		scopedCredID: scopedCredID,
+		passkeyID:    passkeyID,
+		scope:        scope,
+		expiresAt:    now.Add(ttl),
+	}
+	return tok, nil
+}
+
+func (a *authTokenStore) rotateRefreshToken(rawToken, clientID string, ttl time.Duration) (newRefresh, scopedCredID, passkeyID, scope string, ok bool) {
+	if rawToken == "" || clientID == "" {
+		return "", "", "", "", false
+	}
+	key := sha256.Sum256([]byte(rawToken))
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	entry, found := a.refreshTokens[key]
+	if !found {
+		return "", "", "", "", false
+	}
+	delete(a.refreshTokens, key)
+	if !now.Before(entry.expiresAt) {
+		return "", "", "", "", false
+	}
+	if subtle.ConstantTimeCompare([]byte(entry.clientID), []byte(clientID)) != 1 {
+		return "", "", "", "", false
+	}
+	nextTok, err := randomSecretToken()
+	if err != nil {
+		return "", "", "", "", false
+	}
+	nextKey := sha256.Sum256([]byte(nextTok))
+	a.refreshTokens[nextKey] = &oauthRefreshEntry{
+		clientID:     entry.clientID,
+		scopedCredID: entry.scopedCredID,
+		passkeyID:    entry.passkeyID,
+		scope:        entry.scope,
+		expiresAt:    now.Add(ttl),
+	}
+	return nextTok, entry.scopedCredID, entry.passkeyID, entry.scope, true
+}
+
+// validateOAuthLoopbackRedirectURI enforces RFC 8252 §7.3 loopback-only HTTP
+// redirect URIs with explicit numeric port (zero open-redirect risk).
+func validateOAuthLoopbackRedirectURI(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, errors.New("redirect_uri obbligatorio")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Fragment != "" {
+		return nil, errors.New("redirect_uri deve essere un URL http:// su loopback senza credenziali o frammento")
+	}
+	host := u.Hostname()
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return nil, errors.New("redirect_uri consentito solo su 127.0.0.1, ::1 o localhost")
+		}
+	}
+	portStr := u.Port()
+	if portStr == "" {
+		return nil, errors.New("redirect_uri deve specificare una porta esplicita")
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, errors.New("porta redirect_uri non valida")
+	}
+	if u.Path == "" {
+		u.Path = "/"
+	} else if !strings.HasPrefix(u.Path, "/") {
+		return nil, errors.New("percorso redirect_uri non valido")
+	}
+	return u, nil
+}
+
+func isValidPKCEChars(s string) bool {
+	if len(s) < 43 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+			return false
+		}
+	}
+	return true
+}
+
+func validatePKCEChallenge(method, challenge string) error {
+	if method != "S256" {
+		return errors.New("code_challenge_method deve essere S256")
+	}
+	if len(challenge) < 43 || len(challenge) > 128 {
+		return errors.New("code_challenge PKCE non valido")
+	}
+	for i := 0; i < len(challenge); i++ {
+		c := challenge[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return errors.New("code_challenge PKCE contiene caratteri non validi")
+		}
+	}
+	return nil
 }
 
 // Helper functions for CSC protocol parsing, validation and response encoding.

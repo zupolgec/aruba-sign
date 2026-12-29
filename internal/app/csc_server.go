@@ -149,6 +149,8 @@ func NewCSCServer(cli *CLI, cfg CSCServerConfig) (*CSCServer, error) {
 	}
 	if cfg.Vault != nil {
 		mux.HandleFunc("/", s.handleRoot)
+		mux.HandleFunc("/oauth2/authorize", s.handleOAuthAuthorize)
+		mux.HandleFunc("/oauth2/authorize/", s.handleOAuthAuthorizeSub)
 		mux.HandleFunc("/me/auth/", s.handleMeAuth)
 		mux.HandleFunc("/me/api/", s.requireSignerSession(s.handleMeAPI))
 		mux.HandleFunc("/enroll/", s.handleEnrollRoutes)
@@ -427,7 +429,10 @@ func (s *CSCServer) requireBearer(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		tok := strings.TrimSpace(parts[1])
-		scopedCred, ok := s.tokens.validateBearer(tok)
+		scopedCred, passkeyID, ok := s.tokens.validateBearer(tok)
+		if ok && passkeyID != "" && s.cfg.Vault != nil && !s.cfg.Vault.HasPasskey(scopedCred, passkeyID) {
+			ok = false
+		}
 		if !ok && s.cfg.Vault != nil {
 			scopedCred, ok = s.cfg.Vault.ValidateUserBearer(tok)
 		}
@@ -456,10 +461,6 @@ func (s *CSCServer) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		writeCSCError(w, http.StatusBadRequest, "invalid_request", "parametro grant_type obbligatorio")
 		return
 	}
-	if grantType != "client_credentials" {
-		writeCSCError(w, http.StatusBadRequest, "unsupported_grant_type", "solo grant_type=client_credentials è supportato")
-		return
-	}
 	clientID, clientSecret, hasBasic := r.BasicAuth()
 	if hasBasic {
 		// RFC 6749 §2.3.1: Basic credentials may be application/x-www-form-urlencoded.
@@ -473,27 +474,101 @@ func (s *CSCServer) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
 		clientID = r.PostForm.Get("client_id")
 		clientSecret = r.PostForm.Get("client_secret")
 	}
-	var scopedCred string
-	valid := s.tokens.validateClient(clientID, clientSecret)
-	if !valid && s.cfg.Vault != nil {
-		scopedCred, valid = s.cfg.Vault.ValidateOAuthClient(clientID, clientSecret, s.cfg.OAuthClientID)
-	}
-	if !valid {
-		w.Header().Set("WWW-Authenticate", `Basic realm="aruba-sign-csc"`)
-		writeCSCError(w, http.StatusUnauthorized, "invalid_client", "credenziali client OAuth2 non valide")
+
+	switch grantType {
+	case "client_credentials":
+		var scopedCred string
+		valid := s.tokens.validateClient(clientID, clientSecret)
+		if !valid && s.cfg.Vault != nil {
+			scopedCred, valid = s.cfg.Vault.ValidateOAuthClient(clientID, clientSecret, s.cfg.OAuthClientID)
+		}
+		if !valid {
+			w.Header().Set("WWW-Authenticate", `Basic realm="aruba-sign-csc"`)
+			writeCSCError(w, http.StatusUnauthorized, "invalid_client", "credenziali client OAuth2 non valide")
+			return
+		}
+		tok, expiresIn, err := s.tokens.issueOAuthToken(cscOAuthTokenTTL, scopedCred)
+		if err != nil {
+			writeCSCError(w, http.StatusInternalServerError, "server_error", "impossibile emettere il token OAuth2")
+			return
+		}
+		writeCSCJSON(w, http.StatusOK, cscOAuthTokenResponse{
+			AccessToken: tok,
+			TokenType:   "Bearer",
+			ExpiresIn:   expiresIn,
+			Scope:       "service",
+		})
+		return
+
+	case "authorization_code":
+		if s.cfg.Vault == nil {
+			writeCSCError(w, http.StatusBadRequest, "unsupported_grant_type", "authorization_code richiede la modalità vault")
+			return
+		}
+		code := strings.TrimSpace(r.PostForm.Get("code"))
+		redirectURI := strings.TrimSpace(r.PostForm.Get("redirect_uri"))
+		verifier := strings.TrimSpace(r.PostForm.Get("code_verifier"))
+		scopedCred, passkeyID, scope, err := s.tokens.consumeAuthCode(code, strings.TrimSpace(clientID), redirectURI, verifier)
+		if err != nil {
+			writeCSCError(w, http.StatusBadRequest, "invalid_grant", err.Error())
+			return
+		}
+		if !s.cfg.Vault.HasPasskey(scopedCred, passkeyID) {
+			writeCSCError(w, http.StatusBadRequest, "invalid_grant", "Passkey associata revocata o non trovata")
+			return
+		}
+		accessTok, expiresIn, err := s.tokens.issueOAuthTokenWithPasskey(cscOAuthTokenTTL, scopedCred, passkeyID)
+		if err != nil {
+			writeCSCError(w, http.StatusInternalServerError, "server_error", "impossibile emettere il token OAuth2")
+			return
+		}
+		refreshTok, err := s.tokens.issueRefreshToken(strings.TrimSpace(clientID), scopedCred, passkeyID, scope, cscOAuthRefreshTokenTTL)
+		if err != nil {
+			writeCSCError(w, http.StatusInternalServerError, "server_error", "impossibile emettere il refresh token")
+			return
+		}
+		writeCSCJSON(w, http.StatusOK, cscOAuthTokenResponse{
+			AccessToken:  accessTok,
+			TokenType:    "Bearer",
+			ExpiresIn:    expiresIn,
+			RefreshToken: refreshTok,
+			Scope:        scope,
+		})
+		return
+
+	case "refresh_token":
+		if s.cfg.Vault == nil {
+			writeCSCError(w, http.StatusBadRequest, "unsupported_grant_type", "refresh_token richiede la modalità vault")
+			return
+		}
+		rawRefresh := strings.TrimSpace(r.PostForm.Get("refresh_token"))
+		newRefresh, scopedCred, passkeyID, scope, ok := s.tokens.rotateRefreshToken(rawRefresh, strings.TrimSpace(clientID), cscOAuthRefreshTokenTTL)
+		if !ok {
+			writeCSCError(w, http.StatusBadRequest, "invalid_grant", "refresh_token non valido o scaduto")
+			return
+		}
+		if !s.cfg.Vault.HasPasskey(scopedCred, passkeyID) {
+			writeCSCError(w, http.StatusBadRequest, "invalid_grant", "Passkey associata revocata o non trovata")
+			return
+		}
+		accessTok, expiresIn, err := s.tokens.issueOAuthTokenWithPasskey(cscOAuthTokenTTL, scopedCred, passkeyID)
+		if err != nil {
+			writeCSCError(w, http.StatusInternalServerError, "server_error", "impossibile emettere il token OAuth2")
+			return
+		}
+		writeCSCJSON(w, http.StatusOK, cscOAuthTokenResponse{
+			AccessToken:  accessTok,
+			TokenType:    "Bearer",
+			ExpiresIn:    expiresIn,
+			RefreshToken: newRefresh,
+			Scope:        scope,
+		})
+		return
+
+	default:
+		writeCSCError(w, http.StatusBadRequest, "unsupported_grant_type", "grant_type non supportato")
 		return
 	}
-	tok, expiresIn, err := s.tokens.issueOAuthToken(cscOAuthTokenTTL, scopedCred)
-	if err != nil {
-		writeCSCError(w, http.StatusInternalServerError, "server_error", "impossibile emettere il token OAuth2")
-		return
-	}
-	writeCSCJSON(w, http.StatusOK, cscOAuthTokenResponse{
-		AccessToken: tok,
-		TokenType:   "Bearer",
-		ExpiresIn:   expiresIn,
-		Scope:       "service",
-	})
 }
 
 func (s *CSCServer) handleInfo(w http.ResponseWriter, r *http.Request) {
@@ -519,13 +594,17 @@ func (s *CSCServer) handleInfo(w http.ResponseWriter, r *http.Request) {
 		methods = append(methods, "credentials/authorizeCheck")
 	}
 	methods = append(methods, "signatures/signHash")
+	authTypes := []string{"oauth2client", "external"}
+	if s.cfg.Vault != nil {
+		authTypes = []string{"oauth2code", "oauth2client", "external"}
+	}
 	resp := cscInfoResponse{
 		Specs:                     cscSpecVersion,
 		Name:                      "aruba-sign",
 		Region:                    "IT",
 		Lang:                      lang,
 		Description:               "CSC API v2 bridge backed by Aruba ARSS remote signing",
-		AuthType:                  []string{"oauth2client", "external"},
+		AuthType:                  authTypes,
 		OAuth2:                    s.cfg.BaseURL,
 		AsynchronousOperationMode: false,
 		Methods:                   methods,

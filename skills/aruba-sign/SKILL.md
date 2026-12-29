@@ -139,10 +139,12 @@ Other operations:
   `--token-env`/`--token-fd` (or `--vault-dir`), and `--public-url https://...` (when
   `--tls=false`); headless containers can use `--store env` profiles, `--env-profile NAME`
   or `--vault-dir /data` (multi-user AES-256-GCM encrypted vault with `/admin`, one-time
-  `/enroll/<token>`, self-service signer portal `/` with WebAuthn Passkey login to
-  mint/revoke Darkline tokens and manage Passkeys/Sidetone, and client-side Passkey
-  WebAuthn PRF `/oob/<tx>` encrypting both the Aruba password and TOTP seed so neither
-  is persisted on the server) with `--state-dir /tmp`. Only start `csc serve` when the
+  `/enroll/<token>`, self-service signer portal `/` with owner WebAuthn Passkey login,
+  OAuth 2.0 PKCE `oauth2code` browser login at `/oauth2/authorize` with rotating
+  `refresh_token` and 2-tier Passkeys — `signer` owner vs `client` delegate login-only
+  with instant token revocation — and client-side Passkey WebAuthn PRF `/oob/<tx>`
+  encrypting both the Aruba password and TOTP seed so neither is persisted on the server)
+  with `--state-dir /tmp`. Only start `csc serve` when the
   user explicitly asks to expose a CSC bridge.
 
 ## Verifying and inspecting (local, no signing)

@@ -25,21 +25,49 @@ const (
 	vaultDefaultInviteTTL  = 15 * time.Minute
 	vaultMaxPasskeysPerUsr = 10
 	vaultMaxTokensPerUsr   = 20
+
+	PasskeyRoleSigner = "signer" // Owner: zero-knowledge PRF (Aruba password + TOTP), approves /oob/<tx>, manages /, can also OAuth2 login
+	PasskeyRoleClient = "client" // Delegate/Client access: WebAuthn SPKI only (NO password, NO TOTP), OAuth2 Darkline login ONLY
 )
 
 // VaultPasskey stores ONLY public WebAuthn credential metadata (including the
-// optional SPKI public key for Passkey portal login) and the client-side
-// AES-256-GCM encrypted secret blob. The server never possesses the PRF key,
-// plaintext TOTP seed, or (in zero-knowledge mode) the Aruba password.
+// optional SPKI public key for Passkey login) and, for signer Passkeys, the
+// client-side AES-256-GCM encrypted secret blob. Client (delegate) Passkeys
+// carry NO PRF salt and NO encrypted secrets.
 type VaultPasskey struct {
 	ID                string    `json:"id"`
 	Label             string    `json:"label"`
-	PRFSalt           string    `json:"prf_salt"`
-	EncryptedOTP      string    `json:"encrypted_otp"`
-	PublicKeySPKI     string    `json:"public_key_spki,omitempty"`     // base64url PKIX SPKI DER for Passkey login verification
-	PublicKeyAlg      int       `json:"public_key_alg,omitempty"`      // COSE alg (-7 ES256, -257 RS256)
-	AttestationObject string    `json:"attestation_object,omitempty"`  // transient input only; never persisted on disk
+	Role              string    `json:"role,omitempty"`               // "" or "signer" (owner), "client" (delegate login-only)
+	PRFSalt           string    `json:"prf_salt,omitempty"`
+	EncryptedOTP      string    `json:"encrypted_otp,omitempty"`
+	PublicKeySPKI     string    `json:"public_key_spki,omitempty"`    // base64url PKIX SPKI DER for Passkey login verification
+	PublicKeyAlg      int       `json:"public_key_alg,omitempty"`     // COSE alg (-7 ES256, -257 RS256)
+	AttestationObject string    `json:"attestation_object,omitempty"` // transient input only; never persisted on disk
 	CreatedAt         time.Time `json:"created_at"`
+}
+
+// EffectiveRole returns the normalized role, preserving backward compatibility
+// with existing vault records where Role is omitted (treated as signer).
+func (pk VaultPasskey) EffectiveRole() string {
+	if pk.Role == PasskeyRoleClient {
+		return PasskeyRoleClient
+	}
+	return PasskeyRoleSigner
+}
+
+// CanSign reports whether this Passkey can approve signatures via WebAuthn PRF.
+func (pk VaultPasskey) CanSign() bool {
+	return pk.EffectiveRole() == PasskeyRoleSigner && pk.PRFSalt != "" && pk.EncryptedOTP != ""
+}
+
+// CanLoginPortal reports whether this Passkey may log into the owner portal (/).
+func (pk VaultPasskey) CanLoginPortal() bool {
+	return pk.EffectiveRole() == PasskeyRoleSigner && pk.PublicKeySPKI != ""
+}
+
+// CanLoginOAuth reports whether this Passkey may authorize OAuth2 PKCE logins.
+func (pk VaultPasskey) CanLoginOAuth() bool {
+	return pk.PublicKeySPKI != ""
 }
 
 // VaultToken stores a hashed per-user CSC Bearer / OAuth2 client_secret token
@@ -92,7 +120,9 @@ type VaultUserSummary struct {
 type VaultPasskeyPublic struct {
 	ID        string    `json:"id"`
 	Label     string    `json:"label"`
+	Role      string    `json:"role"`
 	CanLogin  bool      `json:"can_login"`
+	CanSign   bool      `json:"can_sign"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -117,11 +147,12 @@ type vaultDiskEnvelope struct {
 // VaultInvite is an ephemeral, single-use enrollment invitation kept only in
 // memory (never written to disk).
 type VaultInvite struct {
-	TokenHash      [32]byte
-	TargetCredID   string // empty = new user; non-empty = add passkey/update existing user
-	Label          string
-	ExpiresAt      time.Time
-	Consumed       bool
+	TokenHash    [32]byte
+	TargetCredID string // empty = new user; non-empty = add passkey to existing user
+	Kind         string // "" (new_user/add_passkey) or "add_client_passkey"
+	Label        string
+	ExpiresAt    time.Time
+	Consumed     bool
 }
 
 // VaultStore manages multi-user CSC credentials encrypted at rest in
@@ -297,8 +328,20 @@ func (v *VaultStore) ListSummaries() []VaultUserSummary {
 
 func summarizeVaultUser(u *VaultUser) VaultUserSummary {
 	pks := make([]VaultPasskeyPublic, len(u.Passkeys))
+	hasSigningPasskey := false
 	for i, pk := range u.Passkeys {
-		pks[i] = VaultPasskeyPublic{ID: pk.ID, Label: pk.Label, CanLogin: pk.PublicKeySPKI != "", CreatedAt: pk.CreatedAt}
+		canSign := pk.CanSign()
+		if canSign {
+			hasSigningPasskey = true
+		}
+		pks[i] = VaultPasskeyPublic{
+			ID:        pk.ID,
+			Label:     pk.Label,
+			Role:      pk.EffectiveRole(),
+			CanLogin:  pk.PublicKeySPKI != "",
+			CanSign:   canSign,
+			CreatedAt: pk.CreatedAt,
+		}
 	}
 	toks := make([]VaultTokenPublic, len(u.Tokens))
 	for i, t := range u.Tokens {
@@ -310,7 +353,7 @@ func summarizeVaultUser(u *VaultUser) VaultUserSummary {
 		ArubaDomain:           u.ArubaDomain,
 		ArubaCertificate:      u.ArubaCertificate,
 		HasCustomSidetone:     u.SidetoneToken != "",
-		ZeroKnowledgePassword: u.ArubaPassword == "" && len(u.Passkeys) > 0,
+		ZeroKnowledgePassword: u.ArubaPassword == "" && hasSigningPasskey,
 		SidetoneDeviceIDs:     slices.Clone(u.SidetoneDeviceIDs),
 		Passkeys:              pks,
 		Tokens:                toks,
@@ -384,6 +427,19 @@ func (v *VaultStore) ValidateOAuthClient(clientID, clientSecret, defaultClientID
 
 // CreateInvite creates a single-use, short-lived enrollment invite in memory.
 func (v *VaultStore) CreateInvite(targetCredID, label string, ttl time.Duration) (string, time.Time, error) {
+	return v.createInviteWithKind(targetCredID, "", label, ttl)
+}
+
+// CreateClientPasskeyInvite creates a single-use invite allowing a delegate or
+// secondary device to register a login-only (client) Passkey for credID.
+func (v *VaultStore) CreateClientPasskeyInvite(credID, label string, ttl time.Duration) (string, time.Time, error) {
+	if strings.TrimSpace(credID) == "" {
+		return "", time.Time{}, fail(2, "user", "firmatario mancante")
+	}
+	return v.createInviteWithKind(credID, "add_client_passkey", label, ttl)
+}
+
+func (v *VaultStore) createInviteWithKind(targetCredID, kind, label string, ttl time.Duration) (string, time.Time, error) {
 	if ttl <= 0 || ttl > time.Hour {
 		ttl = vaultDefaultInviteTTL
 	}
@@ -410,6 +466,7 @@ func (v *VaultStore) CreateInvite(targetCredID, label string, ttl time.Duration)
 	v.invites[h] = &VaultInvite{
 		TokenHash:    h,
 		TargetCredID: targetCredID,
+		Kind:         kind,
 		Label:        strings.TrimSpace(label),
 		ExpiresAt:    exp,
 	}
@@ -507,9 +564,9 @@ func (v *VaultStore) CompleteNewUserEnrollment(inviteToken string, u VaultUser, 
 }
 
 // CompleteAddPasskeyEnrollment atomically consumes a targeted invite and adds a
-// new client-encrypted Passkey PRF entry to an existing user.
+// Passkey (owner signer PRF or delegate client login-only) to an existing user.
 func (v *VaultStore) CompleteAddPasskeyEnrollment(inviteToken string, pk VaultPasskey) (VaultUserSummary, error) {
-	if inviteToken == "" || pk.ID == "" || pk.PRFSalt == "" || pk.EncryptedOTP == "" {
+	if inviteToken == "" || pk.ID == "" {
 		return VaultUserSummary{}, errors.New("dati passkey o invito mancanti")
 	}
 	h := sha256.Sum256([]byte(inviteToken))
@@ -524,6 +581,20 @@ func (v *VaultStore) CompleteAddPasskeyEnrollment(inviteToken string, pk VaultPa
 	if inv.TargetCredID == "" {
 		return VaultUserSummary{}, errors.New("invito non associato a un firmatario esistente")
 	}
+	if inv.Kind == "add_client_passkey" {
+		if pk.PublicKeySPKI == "" {
+			return VaultUserSummary{}, errors.New("chiave pubblica passkey obbligatoria per l'accesso delegato")
+		}
+		pk.Role = PasskeyRoleClient
+		pk.PRFSalt = ""
+		pk.EncryptedOTP = ""
+	} else {
+		if pk.PRFSalt == "" || pk.EncryptedOTP == "" {
+			return VaultUserSummary{}, errors.New("dati passkey PRF mancanti")
+		}
+		pk.Role = PasskeyRoleSigner
+	}
+	pk.AttestationObject = ""
 	u, exists := v.data.Users[inv.TargetCredID]
 	if !exists {
 		return VaultUserSummary{}, errors.New("firmatario non trovato")
@@ -533,7 +604,7 @@ func (v *VaultStore) CompleteAddPasskeyEnrollment(inviteToken string, pk VaultPa
 	}
 	pk.CreatedAt = now
 	if strings.TrimSpace(pk.Label) == "" {
-		pk.Label = "Passkey"
+		pk.Label = ternaryStr(pk.Role == PasskeyRoleClient, "Accesso Darkline", "Passkey")
 	}
 	prev := slices.Clone(u.Passkeys)
 	u.Passkeys = append(u.Passkeys, pk)
@@ -666,10 +737,45 @@ func (v *VaultStore) FindUserByPasskeyID(passkeyID string) (*VaultUser, *VaultPa
 	return nil, nil, false
 }
 
+// HasPasskey reports whether credID exists and still holds passkeyID.
+func (v *VaultStore) HasPasskey(credID, passkeyID string) bool {
+	if credID == "" || passkeyID == "" {
+		return false
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	u, ok := v.data.Users[credID]
+	if !ok {
+		return false
+	}
+	for i := range u.Passkeys {
+		if u.Passkeys[i].ID == passkeyID {
+			return true
+		}
+	}
+	return false
+}
+
 // AddPasskeyDirect adds a new Passkey to an authenticated signer's account
-// (without needing an admin invite) and clears ArubaPassword when switching to
-// zero-knowledge Passkey storage.
+// (without needing an admin invite). Client (delegate) Passkeys never clear
+// ArubaPassword and store no PRF secrets.
 func (v *VaultStore) AddPasskeyDirect(credID string, pk VaultPasskey, clearPassword bool) (VaultUserSummary, error) {
+	if pk.ID == "" {
+		return VaultUserSummary{}, errors.New("ID passkey mancante")
+	}
+	if pk.EffectiveRole() == PasskeyRoleClient {
+		if pk.PublicKeySPKI == "" {
+			return VaultUserSummary{}, errors.New("chiave pubblica passkey obbligatoria per l'accesso client")
+		}
+		pk.Role = PasskeyRoleClient
+		pk.PRFSalt = ""
+		pk.EncryptedOTP = ""
+		clearPassword = false
+	} else {
+		pk.Role = PasskeyRoleSigner
+	}
+	pk.AttestationObject = ""
+
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	u, exists := v.data.Users[credID]
@@ -679,10 +785,9 @@ func (v *VaultStore) AddPasskeyDirect(credID string, pk VaultPasskey, clearPassw
 	if len(u.Passkeys) >= vaultMaxPasskeysPerUsr {
 		return VaultUserSummary{}, errors.New("numero massimo di passkey raggiunto per questo firmatario")
 	}
-	pk.AttestationObject = ""
 	pk.CreatedAt = v.now()
 	if strings.TrimSpace(pk.Label) == "" {
-		pk.Label = "Passkey"
+		pk.Label = ternaryStr(pk.Role == PasskeyRoleClient, "Accesso Darkline", "Passkey")
 	}
 	prevPKs := slices.Clone(u.Passkeys)
 	prevPW := u.ArubaPassword

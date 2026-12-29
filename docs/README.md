@@ -426,11 +426,22 @@ Face ID**) senza mai conservare il seed TOTP in chiaro sul server:
    credenziali effimere usate solo in RAM per quella singola firma (e azzerate
    subito dopo `signHash`).
 5. **Area firmatario self-service (`https://sign.example.com/`):** ogni firmatario
-   registrato può accedere esclusivamente con la propria **Passkey** (verifica
+   registrato può accedere esclusivamente con la propria **Passkey Titolare** (verifica
    crittografica WebAuthn ES256/RS256 lato server con challenge monouso e `UV`
    obbligatorio) per vedere lo stato del certificato, generare o revocare i propri
-   **Bearer Token Darkline**, aggiungere o rimuovere Passkey e configurare/testare
+   **Bearer Token Darkline**, gestire le Passkey su due livelli e configurare/testare
    le notifiche Sidetone.
+6. **Login Browser OAuth 2.0 PKCE (`oauth2code`) e Passkey a 2 livelli:** in Darkline
+   è possibile scegliere **Sign-in method: Browser** (Client ID `aruba-sign`,
+   Client secret vuoto) senza incollare Bearer Token. Il flusso
+   `/oauth2/authorize` (PKCE `S256`, callback solo loopback RFC 8252) e
+   `/oauth2/token` (`authorization_code` + `refresh_token` a rotazione) accetta sia
+   **Passkey Titolare** (`role: "signer"`, WebAuthn PRF zero-knowledge) sia
+   **Passkey Accesso / Delegato** (`role: "client"`, sola chiave pubblica SPKI,
+   zero password e zero seed TOTP): le Passkey delegate possono solo autenticarsi su
+   Darkline e avviare richieste di firma, **non** possono approvare firme su
+   `/oob/<tx>` né accedere a `/`. Rimuovendo la Passkey da `/`, tutti i token
+   OAuth2 e refresh token associati vengono revocati immediatamente.
 
 In alternativa è sempre possibile passare gli stessi parametri come flag espliciti
 (`--public-url`, `--vault-dir`, `--vault-key-env`, `--admin-token-env`,

@@ -31,9 +31,14 @@ Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
   `credentialID`), approvazione **Passkey WebAuthn PRF** (`/oob/<tx>` + WebCrypto
   TOTP lato browser, compatibile anche con l'estensione Passkey 1Password) che cifra
   lato client **sia la password Aruba sia il seed `otpauth://totp/...`** (zero-knowledge
-  a riposo), e **area firmatario self-service (`GET /`)** con accesso esclusivo via
-  Passkey WebAuthn verificata crittograficamente (`ES256`/`RS256`, `UV` obbligatorio)
-  per generare/revocare i propri token Darkline, gestire Passkey e testare Sidetone.
+  a riposo), **area firmatario self-service (`GET /`)** con accesso esclusivo via
+  Passkey Titolare WebAuthn verificata crittograficamente (`ES256`/`RS256`, `UV`
+  obbligatorio) per generare/revocare i propri token Darkline, gestire Passkey e
+  testare Sidetone, e **OAuth 2.0 Authorization Code + PKCE (`S256`)**
+  (`/oauth2/authorize`, `oauth2code` + `refresh_token` a rotazione) con **Passkey a
+  2 livelli**: *Titolare* (`signer`, firma + gestione) e *Accesso Darkline / Delegato*
+  (`client`, sola chiave pubblica per login OAuth2, nessuna firma né accesso a `/`,
+  revoca immediata dei token alla rimozione).
 
 ## [0.6.2] - 2026-12-29
 
