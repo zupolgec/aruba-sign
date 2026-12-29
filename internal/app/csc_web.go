@@ -876,10 +876,25 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .msg{margin-top:12px;padding:11px 12px;border-radius:10px;font-size:13px;display:none}.msg.ok{display:block;background:rgba(52,211,153,.14);border:1px solid var(--ok);color:var(--ok)}.msg.err{display:block;background:rgba(248,113,113,.14);border:1px solid var(--danger);color:var(--danger)}.msg.info{display:block;background:rgba(45,212,191,.12);border:1px solid var(--accent);color:var(--text)}
 .hidden{display:none!important}.row{border-top:1px solid var(--border);padding:12px 0}.row:first-child{border-top:0}
 details{margin-top:14px;font-size:13px;color:var(--muted)}summary{cursor:pointer;padding:6px 0}
-.secret-box{background:#090d12;border:1px solid var(--accent);border-radius:10px;padding:12px;margin:10px 0;font-family:ui-monospace,monospace;font-size:12px;word-break:break-all;user-select:all}
+.secret-box{background:#090d12;border:1px solid var(--accent);border-radius:10px;padding:12px;margin:10px 0;font-family:ui-monospace,monospace;font-size:12px;word-break:break-all;white-space:pre-wrap;user-select:all}
 .badge{display:inline-block;font-size:11px;padding:2px 7px;border-radius:99px;margin-left:6px;border:1px solid var(--border);color:var(--muted);vertical-align:middle}
 .badge.ok{border-color:var(--ok);color:var(--ok)}.badge.warn{border-color:#f59e0b;color:#f59e0b}
 .flex{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.cfg-card{background:#090d12;border:1px solid var(--border);border-radius:12px;padding:14px;margin:12px 0}
+.cfg-card.highlight{border-color:var(--accent)}
+.cfg-field{padding:9px 0;border-top:1px solid var(--border)}.cfg-field:first-child{border-top:0;padding-top:0}
+.cfg-lbl{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin-bottom:4px}
+.cfg-val-row{display:flex;gap:8px;align-items:center}
+.cfg-val{flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:var(--text);background:rgba(255,255,255,.04);border:1px solid var(--border);border-radius:8px;padding:8px 10px;word-break:break-all;user-select:all}
+.cfg-val.secret{border-color:var(--accent);color:#5eead4}
+.btn-copy{width:auto;margin:0;padding:8px 11px;font-size:12px;border-radius:8px;background:rgba(255,255,255,.06);border:1px solid var(--border);color:var(--text);white-space:nowrap}
+.btn-copy:hover{border-color:var(--accent)}
+.tabs{display:flex;gap:6px;margin:14px 0 8px}
+.tab{flex:1;margin:0;padding:8px 10px;font-size:13px;border-radius:9px;background:transparent;border:1px solid var(--border);color:var(--muted)}
+.tab.active{background:rgba(45,212,191,.14);border-color:var(--accent);color:var(--text)}
+.steps{margin:8px 0 4px;padding-left:18px;font-size:13px;color:var(--muted)}
+.steps li{margin:6px 0}.steps b{color:var(--text)}
+a.btn-link{display:block;width:100%;text-align:center;text-decoration:none;padding:12px 16px;border-radius:12px;margin-top:10px;font-size:14px;font-weight:600;border:1px solid var(--border);color:var(--text)}
 `
 
 const cscSignerHTML = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Aruba Sign CSC — Area Firmatario</title><style>` + cscBaseCSS + `</style></head><body data-page="signer"><div class="wrap"><div class="card">
@@ -904,10 +919,11 @@ const cscSignerHTML = `<!doctype html><html lang="it"><head><meta charset="utf-8
   <label for="new-tok-label">Nome nuovo dispositivo</label>
   <input id="new-tok-label" placeholder="es. Darkline Mac, Darkline iPhone" value="Darkline">
   <button id="btn-new-tok" class="btn-primary">+ Genera nuovo Bearer Token</button>
-  <div id="new-tok-out" class="hidden">
-    <div id="new-tok-box" class="secret-box"></div>
-    <button id="btn-copy-new-tok" class="btn-ghost">Copia Bearer Token</button>
-  </div>
+  <div id="new-tok-out" class="hidden"></div>
+  <details id="guide-details">
+    <summary>Guida configurazione Darkline e client CSC v2</summary>
+    <div id="guide-box"></div>
+  </details>
 
   <h2>Passkey (Face ID / 1Password)</h2>
   <p>Le nuove Passkey abilitano sia il <b>login</b> su questa pagina sia l'<b>approvazione 1-tap zero-knowledge</b> delle firme.</p>
@@ -993,9 +1009,8 @@ const cscEnrollHTML = `<!doctype html><html lang="it"><head><meta charset="utf-8
   <button id="btn-enroll-nopk" class="btn-ghost">Salva senza Passkey (solo OTP manuale/reply)</button>
 </div>
 <div id="done-wrap" class="hidden">
-  <h2>Configurazione Darkline (mostrata una sola volta)</h2>
-  <div id="done-box" class="secret-box"></div>
-  <button id="btn-copy-tok" class="btn-primary">Copia Bearer Token</button>
+  <div id="done-box"></div>
+  <a href="/" class="btn-link">Vai alla tua Area Firmatario (/) →</a>
 </div>
 <div id="msg" class="msg"></div>
 </div></div><script src="/oob/app.js"></script></body></html>`
@@ -1221,6 +1236,85 @@ async function apiJSON(url,opts){
   return data;
 }
 
+function renderCSCConfigCard(container,opts){
+  const cscURL=(opts.cscURL||location.origin).replace(/\/+$/,"");
+  const credID=opts.credentialID||"";
+  const token=opts.bearerToken||"";
+  container.innerHTML="";
+
+  const makeCopyField=(label,value,isSecret)=>{
+    const wrap=document.createElement("div");wrap.className="cfg-field";
+    const lbl=document.createElement("div");lbl.className="cfg-lbl";lbl.textContent=label;
+    const row=document.createElement("div");row.className="cfg-val-row";
+    const val=document.createElement("div");val.className="cfg-val"+(isSecret?" secret":"");val.textContent=value;
+    const btn=document.createElement("button");btn.type="button";btn.className="btn-copy";btn.textContent="Copia";
+    btn.onclick=async()=>{
+      try{
+        await navigator.clipboard.writeText(value);
+        const prev=btn.textContent;btn.textContent="Copiato ✓";
+        setTimeout(()=>{btn.textContent=prev;},1500);
+      }catch{showMsg("err","Impossibile copiare negli appunti.");}
+    };
+    row.appendChild(val);row.appendChild(btn);
+    wrap.appendChild(lbl);wrap.appendChild(row);
+    return wrap;
+  };
+
+  if(token){
+    const h=document.createElement("h2");
+    h.textContent="Credenziali CSC generate (mostrate una sola volta)";
+    container.appendChild(h);
+    const note=document.createElement("p");
+    note.textContent="Salva subito il Bearer Token nel tuo client o in 1Password: non potrà essere mostrato di nuovo (potrai sempre generarne altri o revocarlo dalla tua Area Firmatario).";
+    container.appendChild(note);
+  }
+
+  const card=document.createElement("div");
+  card.className="cfg-card"+(token?" highlight":"");
+  card.appendChild(makeCopyField("URL Server CSC",cscURL,false));
+  if(credID)card.appendChild(makeCopyField("Credential ID",credID,false));
+  if(token)card.appendChild(makeCopyField("Bearer Token / Client Secret",token,true));
+  container.appendChild(card);
+
+  const tabs=document.createElement("div");tabs.className="tabs";
+  const tDark=document.createElement("button");tDark.type="button";tDark.className="tab active";tDark.textContent="Darkline (Mac / iOS)";
+  const tGen=document.createElement("button");tGen.type="button";tGen.className="tab";tGen.textContent="Client CSC v2 generico";
+  tabs.appendChild(tDark);tabs.appendChild(tGen);
+  container.appendChild(tabs);
+
+  const paneDark=document.createElement("div");paneDark.className="cfg-card";
+  const olDark=document.createElement("ol");olDark.className="steps";
+  const addStep=(parent,parts)=>{
+    const li=document.createElement("li");
+    for(const p of parts){
+      if(typeof p==="string")li.appendChild(document.createTextNode(p));
+      else{const el=document.createElement(p.tag);el.textContent=p.text;li.appendChild(el);}
+    }
+    parent.appendChild(li);
+  };
+  addStep(olDark,["In ",{tag:"b",text:"Darkline (v1.9.1+)"},", apri ",{tag:"b",text:"Impostazioni → Firma digitale / Provider CSC → Aggiungi provider"},"."]);
+  addStep(olDark,[{tag:"b",text:"Server URL"},": incolla ",{tag:"code",text:cscURL},"."]);
+  addStep(olDark,[{tag:"b",text:"Autenticazione"},": scegli ",{tag:"b",text:"Bearer Token"}," e incolla ",token?"il Bearer Token qui sopra":"uno dei tuoi Bearer Token"," (in alternativa ",{tag:"b",text:"OAuth2 client_credentials"}," con Client ID ",{tag:"code",text:credID||"aruba-sign"}," e Client Secret = Bearer Token)."]);
+  addStep(olDark,[{tag:"b",text:"Certificato / Credential ID"},": seleziona ",{tag:"code",text:credID||"il tuo username Aruba"}," (rilevato automaticamente)."]);
+  addStep(olDark,[{tag:"b",text:"Firma"},": avvia la firma del PDF → tocca la notifica ",{tag:"b",text:"Sidetone"}," su iPhone → conferma con ",{tag:"b",text:"Face ID / Passkey"}," → Darkline completa la firma automaticamente."]);
+  paneDark.appendChild(olDark);
+  container.appendChild(paneDark);
+
+  const paneGen=document.createElement("div");paneGen.className="cfg-card hidden";
+  paneGen.appendChild(makeCopyField("Discovery endpoint (CSC v2.0)",cscURL+"/csc/v2/info",false));
+  paneGen.appendChild(makeCopyField("OAuth2 Token URL (client_credentials)",cscURL+"/oauth2/token",false));
+  if(credID)paneGen.appendChild(makeCopyField("OAuth2 Client ID (oppure aruba-sign)",credID,false));
+  const olGen=document.createElement("ol");olGen.className="steps";
+  addStep(olGen,["Compatibile con ",{tag:"b",text:"ETSI TS 119 432 / CSC API v2.0"}," (es. ",{tag:"code",text:"pyHanko"},", firmatari PDF/CAdES CSC)."]);
+  addStep(olGen,["Invia ",{tag:"code",text:"Authorization: Bearer <token>"}," oppure scambia ",{tag:"code",text:"client_id"}," + ",{tag:"code",text:"client_secret"}," su ",{tag:"code",text:"POST /oauth2/token"},"."]);
+  addStep(olGen,["Flusso asincrono OOB SCAL2: ",{tag:"code",text:"POST /csc/v2/credentials/authorize"}," → ",{tag:"code",text:"HTTP 202 {handle}"}," → polling su ",{tag:"code",text:"POST /csc/v2/credentials/authorizeCheck"}," → ",{tag:"code",text:"POST /csc/v2/signatures/signHash"},"."]);
+  paneGen.appendChild(olGen);
+  container.appendChild(paneGen);
+
+  tDark.onclick=()=>{tDark.classList.add("active");tGen.classList.remove("active");paneDark.classList.remove("hidden");paneGen.classList.add("hidden");};
+  tGen.onclick=()=>{tGen.classList.add("active");tDark.classList.remove("active");paneGen.classList.remove("hidden");paneDark.classList.add("hidden");};
+}
+
 // --- OOB Page ---
 async function initOOB(){
   const tx=location.pathname.replace(/^\/oob\//,"").split("/")[0];
@@ -1328,10 +1422,9 @@ async function initEnroll(){
       $("form-wrap").classList.add("hidden");
       if(res.bearer_token){
         $("done-wrap").classList.remove("hidden");
-        $("done-box").textContent="URL CSC: "+res.csc_url+"\nCredential ID: "+res.credential_id+"\nBearer Token / Client Secret: "+res.bearer_token;
-        $("btn-copy-tok").onclick=async()=>{await navigator.clipboard.writeText(res.bearer_token);showMsg("ok","Bearer token copiato.");};
+        renderCSCConfigCard($("done-box"),{cscURL:res.csc_url,credentialID:res.credential_id,bearerToken:res.bearer_token});
       }
-      showMsg("ok",isAddPK?"Passkey aggiunta ✓":"Firmatario registrato ✓ Configura Darkline con il token sopra.");
+      showMsg("ok",isAddPK?"Passkey aggiunta ✓":"Firmatario registrato ✓ Segui le istruzioni qui sopra per collegare Darkline o il tuo client CSC.");
     }catch(e){showMsg("err",e.message);$("btn-enroll-pk").disabled=false;$("btn-enroll-nopk").disabled=false;}
   };
   $("btn-enroll-pk").onclick=()=>submit(true);
@@ -1402,7 +1495,6 @@ function initAdmin(){
 function initSigner(){
   const KEY="aruba_csc_signer_sess";
   let currentProfile=null;
-  let lastRawToken="";
   const headers=()=>({"Content-Type":"application/json","Authorization":"Bearer "+(sessionStorage.getItem(KEY)||"")});
 
   function renderProfile(data){
@@ -1477,6 +1569,9 @@ function initSigner(){
     $("st-status").textContent=(u.has_custom_sidetone?"Servizio Sidetone dedicato configurato":"Servizio Sidetone predefinito del server")+(u.sidetone_device_ids&&u.sidetone_device_ids.length?" · Device: "+u.sidetone_device_ids.join(", "):" · Tutti i dispositivi");
     $("me-st-devices").value=(u.sidetone_device_ids||[]).join(", ");
     $("btn-st-test").disabled=!data.sidetone_configured;
+
+    // Setup guide (Darkline + generic CSC v2)
+    renderCSCConfigCard($("guide-box"),{cscURL:data.csc_url,credentialID:u.credential_id});
   }
 
   async function loadProfile(){
@@ -1531,19 +1626,12 @@ function initSigner(){
     $("btn-new-tok").disabled=true;
     try{
       const res=await apiJSON("/me/api/tokens",{method:"POST",headers:headers(),body:JSON.stringify({label:lbl})});
-      lastRawToken=res.bearer_token;
       $("new-tok-out").classList.remove("hidden");
-      $("new-tok-box").textContent="URL CSC: "+res.csc_url+"\nCredential ID: "+res.credential_id+"\nBearer Token / Client Secret: "+res.bearer_token;
+      renderCSCConfigCard($("new-tok-out"),{cscURL:res.csc_url,credentialID:res.credential_id,bearerToken:res.bearer_token});
       showMsg("ok","Nuovo Bearer Token creato (mostrato una sola volta).");
       await loadProfile();
     }catch(e){showMsg("err",e.message);}
     finally{$("btn-new-tok").disabled=false;}
-  };
-
-  $("btn-copy-new-tok").onclick=async()=>{
-    if(!lastRawToken)return;
-    await navigator.clipboard.writeText(lastRawToken);
-    showMsg("ok","Bearer Token copiato negli appunti.");
   };
 
   $("btn-add-pk").onclick=async()=>{
