@@ -574,8 +574,28 @@ const cscWebAppJS = `(function(){
 const $=id=>document.getElementById(id);
 const showMsg=(kind,text)=>{const m=$("msg");if(!m)return;m.className="msg "+kind;m.textContent=text;};
 
+function toBytes(v){
+  if(!v)return null;
+  if(v instanceof Uint8Array)return new Uint8Array(v);
+  if(v instanceof ArrayBuffer||Object.prototype.toString.call(v)==="[object ArrayBuffer]")return new Uint8Array(new Uint8Array(v));
+  if(ArrayBuffer.isView(v))return new Uint8Array(new Uint8Array(v.buffer,v.byteOffset,v.byteLength));
+  if(Array.isArray(v))return new Uint8Array(v);
+  if(typeof v==="string"&&v.length>0)return b64uDec(v);
+  if(typeof v==="object"){
+    if(v.buffer&&typeof v.byteLength==="number")return new Uint8Array(new Uint8Array(v.buffer,v.byteOffset||0,v.byteLength));
+    if(Array.isArray(v.data))return new Uint8Array(v.data);
+    const keys=Object.keys(v);
+    if(keys.length>0&&keys.every(k=>/^\d+$/.test(k))){
+      const out=new Uint8Array(keys.length);
+      for(let i=0;i<keys.length;i++)out[i]=Number(v[i]);
+      return out;
+    }
+  }
+  return null;
+}
 function b64uEnc(bytes){
-  const a=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);
+  const a=toBytes(bytes);
+  if(!a)throw new Error("Dati binari non validi");
   let s="";for(let i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);
   return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
 }
@@ -622,9 +642,13 @@ async function generateTOTP(parsed,nowMs){
   return String(bin%(10**parsed.digits)).padStart(parsed.digits,"0");
 }
 async function derivePRFKey(prfOut,salt){
-  const base=await crypto.subtle.importKey("raw",prfOut,"HKDF",false,["deriveKey"]);
+  const keyBytes=toBytes(prfOut);
+  const saltBytes=toBytes(salt);
+  if(!keyBytes||keyBytes.byteLength<16)throw new Error("Chiave PRF non valida o vuota");
+  if(!saltBytes||saltBytes.byteLength<16)throw new Error("Salt PRF non valido");
+  const base=await crypto.subtle.importKey("raw",keyBytes,"HKDF",false,["deriveKey"]);
   return crypto.subtle.deriveKey(
-    {name:"HKDF",hash:"SHA-256",salt,info:new TextEncoder().encode("aruba-sign-otp-prf-v1")},
+    {name:"HKDF",hash:"SHA-256",salt:saltBytes,info:new TextEncoder().encode("aruba-sign-otp-prf-v1")},
     base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]
   );
 }
@@ -663,26 +687,28 @@ async function createPasskeyAndEncryptOTP(userName,displayName,label,otpURI){
     }
   });
   if(!cred)throw new Error("Registrazione Passkey annullata");
-  let prfRes=cred.getClientExtensionResults()?.prf;
-  let prfOut=prfRes?.results?.first;
-  if(!prfOut){
-    if(!prfRes?.enabled)throw new Error("Questo dispositivo/browser non supporta l'estensione WebAuthn PRF (usa Safari iOS 18+/macOS o Chrome, oppure salva senza Passkey)");
+  const rawIdBytes=toBytes(cred.rawId)||(cred.id?b64uDec(cred.id):null);
+  if(!rawIdBytes||!rawIdBytes.byteLength)throw new Error("ID credenziale Passkey non valido");
+  const prfRes=cred.getClientExtensionResults()?.prf;
+  let prfBytes=toBytes(prfRes?.results?.first);
+  if(!prfBytes||prfBytes.byteLength<16){
+    if(!prfRes?.enabled)throw new Error("Questo dispositivo/browser non supporta l'estensione WebAuthn PRF (usa Safari iOS 18+/macOS, Chrome o 1Password con PRF, oppure salva senza Passkey)");
     const assertChallenge=crypto.getRandomValues(new Uint8Array(32));
     const assertion=await navigator.credentials.get({
       publicKey:{
         challenge:assertChallenge,
         rpId:location.hostname,
-        allowCredentials:[{type:"public-key",id:cred.rawId}],
+        allowCredentials:[{type:"public-key",id:rawIdBytes}],
         userVerification:"required",
         timeout:120000,
         extensions:{prf:{eval:{first:prfSalt}}}
       }
     });
-    prfOut=assertion?.getClientExtensionResults()?.prf?.results?.first;
+    prfBytes=toBytes(assertion?.getClientExtensionResults()?.prf?.results?.first);
   }
-  if(!prfOut)throw new Error("Output WebAuthn PRF non ricevuto dal dispositivo");
-  const encrypted=await encryptOTPWithPRF(prfOut,prfSalt,otpURI.trim());
-  return{id:b64uEnc(cred.rawId),label:label||"Passkey",prf_salt:b64uEnc(prfSalt),encrypted_otp:encrypted};
+  if(!prfBytes||prfBytes.byteLength<16)throw new Error("Output WebAuthn PRF non ricevuto dal dispositivo");
+  const encrypted=await encryptOTPWithPRF(prfBytes,prfSalt,otpURI.trim());
+  return{id:b64uEnc(rawIdBytes),label:label||"Passkey",prf_salt:b64uEnc(prfSalt),encrypted_otp:encrypted};
 }
 async function assertPasskeyAndComputeOTP(pk,onWait){
   if(!window.PublicKeyCredential||!navigator.credentials)throw new Error("WebAuthn non supportato su questo browser");
@@ -698,9 +724,9 @@ async function assertPasskeyAndComputeOTP(pk,onWait){
       extensions:{prf:{eval:{first:salt}}}
     }
   });
-  const prfOut=assertion?.getClientExtensionResults()?.prf?.results?.first;
-  if(!prfOut)throw new Error("Chiave PRF non ricevuta dalla Passkey");
-  let otpURI=await decryptOTPWithPRF(prfOut,salt,pk.encrypted_otp);
+  const prfBytes=toBytes(assertion?.getClientExtensionResults()?.prf?.results?.first);
+  if(!prfBytes||prfBytes.byteLength<16)throw new Error("Chiave PRF non ricevuta dalla Passkey");
+  let otpURI=await decryptOTPWithPRF(prfBytes,salt,pk.encrypted_otp);
   const parsed=parseOtpAuth(otpURI);
   otpURI="";
   if(parsed.period>=10){
