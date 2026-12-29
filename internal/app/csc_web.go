@@ -525,7 +525,7 @@ func (s *CSCServer) handleMeAuth(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if pk.PublicKeySPKI == "" {
-			writeCSCError(w, http.StatusUnauthorized, "access_denied", "Questa Passkey è stata registrata solo per la firma (senza chiave pubblica di login). Accedi una volta con il tuo Bearer Token Darkline qui sotto e aggiungi una nuova Passkey per abilitare il login.")
+			writeCSCError(w, http.StatusUnauthorized, "access_denied", "Questa Passkey è stata registrata solo per la firma (senza chiave pubblica di login). Usa un link invito dall'amministratore per aggiungere una nuova Passkey.")
 			return
 		}
 		spkiDER, err := base64.RawURLEncoding.DecodeString(pk.PublicKeySPKI)
@@ -547,31 +547,6 @@ func (s *CSCServer) handleMeAuth(w http.ResponseWriter, r *http.Request) {
 			"session_token": sessTok,
 			"expires_in":    expiresIn,
 			"credential_id": u.CredentialID,
-		})
-		return
-
-	case "token":
-		var req struct {
-			BearerToken string `json:"bearer_token"`
-		}
-		if err := decodeCSCJSON(w, r, false, &req); err != nil {
-			writeCSCError(w, http.StatusBadRequest, "invalid_request", err.Error())
-			return
-		}
-		credID, ok := s.cfg.Vault.ValidateUserBearer(strings.TrimSpace(req.BearerToken))
-		if !ok {
-			writeCSCError(w, http.StatusUnauthorized, "invalid_token", "Bearer Token Darkline non valido")
-			return
-		}
-		sessTok, expiresIn, err := s.signerAuth.issueSession(credID)
-		if err != nil {
-			writeCSCError(w, http.StatusInternalServerError, "server_error", "impossibile creare la sessione firmatario")
-			return
-		}
-		writeCSCJSON(w, http.StatusOK, map[string]any{
-			"session_token": sessTok,
-			"expires_in":    expiresIn,
-			"credential_id": credID,
 		})
 		return
 
@@ -913,13 +888,10 @@ const cscSignerHTML = `<!doctype html><html lang="it"><head><meta charset="utf-8
 
 <div id="login-box">
   <button id="btn-pk-login" class="btn-primary">Accedi con Passkey (Face ID / 1Password)</button>
-  <details id="token-login-details">
-    <summary>Accedi con Bearer Token Darkline (o Passkey legacy)</summary>
-    <label for="login-cred-id">Username / Credential ID (opzionale per login Passkey)</label>
+  <details>
+    <summary>Specifica username / Credential ID (opzionale)</summary>
+    <label for="login-cred-id">Username / Credential ID</label>
     <input id="login-cred-id" autocomplete="username" placeholder="lascia vuoto per Passkey automatica">
-    <label for="login-bearer">Bearer Token Darkline</label>
-    <input id="login-bearer" type="password" autocomplete="off" placeholder="Incolla un tuo Bearer Token Darkline">
-    <button id="btn-tok-login" class="btn-ghost">Accedi con Bearer Token</button>
   </details>
 </div>
 
@@ -1551,22 +1523,7 @@ function initSigner(){
       showMsg("ok","Accesso effettuato con Passkey ✓");
     }catch(e){
       showMsg("err",e.message||"Errore accesso Passkey");
-      if(String(e.message||"").includes("Bearer Token"))$("token-login-details").open=true;
     }finally{$("btn-pk-login").disabled=false;}
-  };
-
-  $("btn-tok-login").onclick=async()=>{
-    const tok=$("login-bearer").value.trim();
-    if(!tok){showMsg("err","Inserisci il Bearer Token Darkline.");return;}
-    $("btn-tok-login").disabled=true;
-    try{
-      const res=await apiJSON("/me/auth/token",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({bearer_token:tok})});
-      $("login-bearer").value="";
-      sessionStorage.setItem(KEY,res.session_token);
-      await loadProfile();
-      showMsg("ok","Accesso effettuato ✓");
-    }catch(e){showMsg("err",e.message);}
-    finally{$("btn-tok-login").disabled=false;}
   };
 
   $("btn-new-tok").onclick=async()=>{

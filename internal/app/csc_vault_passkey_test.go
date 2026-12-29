@@ -809,7 +809,13 @@ func TestCSCSignerPortalPasskeyLoginAndSelfService(t *testing.T) {
 	var bobRes struct{ BearerToken string `json:"bearer_token"` }
 	_ = json.Unmarshal(enrollB.Body.Bytes(), &bobRes)
 
-	// Legacy Passkey returns helpful 401 message on /me/auth/finish.
+	// Darkline Bearer tokens MUST NOT grant portal access (/me/auth/token is disabled).
+	tokLoginRec := cscPostJSON(t, srv, "/me/auth/token", "", map[string]any{"bearer_token": bobRes.BearerToken})
+	if tokLoginRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on disabled /me/auth/token, got %d: %s", tokLoginRec.Code, tokLoginRec.Body.String())
+	}
+
+	// Legacy Passkey returns 401 on /me/auth/finish.
 	beginB := cscPostJSON(t, srv, "/me/auth/begin", "", map[string]any{})
 	var beginBResp struct{ Challenge string `json:"challenge"` }
 	_ = json.Unmarshal(beginB.Body.Bytes(), &beginBResp)
@@ -820,29 +826,26 @@ func TestCSCSignerPortalPasskeyLoginAndSelfService(t *testing.T) {
 		"authenticator_data": "AAAA",
 		"signature":          "AAAA",
 	})
-	if legacyFinish.Code != http.StatusUnauthorized || !strings.Contains(legacyFinish.Body.String(), "Bearer Token") {
-		t.Fatalf("expected 401 with Bearer Token migration hint for legacy passkey, got %d: %s", legacyFinish.Code, legacyFinish.Body.String())
+	if legacyFinish.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for legacy passkey without SPKI, got %d: %s", legacyFinish.Code, legacyFinish.Body.String())
 	}
 
-	// Bob logs in with Darkline Bearer token and adds a login-capable Passkey directly from /.
-	tokLoginRec := cscPostJSON(t, srv, "/me/auth/token", "", map[string]any{"bearer_token": bobRes.BearerToken})
-	if tokLoginRec.Code != http.StatusOK {
-		t.Fatalf("token fallback login failed: %d %s", tokLoginRec.Code, tokLoginRec.Body.String())
-	}
-	var bobSess struct{ SessionToken string `json:"session_token"` }
-	_ = json.Unmarshal(tokLoginRec.Body.Bytes(), &bobSess)
+	// Bob adds a login-capable Passkey via an admin add-passkey invite, then logs in with Passkey and adds another from /me/api/passkeys.
+	invBobPK := cscPostJSON(t, srv, "/admin/api/invites", adminToken, map[string]any{"target_credential_id": "bob.verdi"})
+	var invBPK struct{ InviteToken string `json:"invite_token"` }
+	_ = json.Unmarshal(invBobPK.Body.Bytes(), &invBPK)
 
 	bobECKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	bobSPKI, _ := x509.MarshalPKIXPublicKey(&bobECKey.PublicKey)
 	bobNewPK := fakeEncryptedPasskey(t, "pk_bob_login_02", "Bob New Passkey")
 	bobNewPK.PublicKeySPKI = base64.RawURLEncoding.EncodeToString(bobSPKI)
 
-	addPKRec := cscPostJSON(t, srv, "/me/api/passkeys", bobSess.SessionToken, map[string]any{"passkey": bobNewPK})
-	if addPKRec.Code != http.StatusOK {
-		t.Fatalf("add passkey failed: %d %s", addPKRec.Code, addPKRec.Body.String())
+	addViaInv := cscPostJSON(t, srv, "/enroll/"+invBPK.InviteToken+"/complete", "", map[string]any{"passkey": bobNewPK})
+	if addViaInv.Code != http.StatusOK {
+		t.Fatalf("add passkey via invite failed: %d %s", addViaInv.Code, addViaInv.Body.String())
 	}
 
-	// Now Bob can log in directly with his new Passkey!
+	// Now Bob can log in directly with his new Passkey and add a third Passkey self-service!
 	beginB2 := cscPostJSON(t, srv, "/me/auth/begin", "", map[string]any{"credential_id": "bob.verdi"})
 	var beginB2Resp struct {
 		Challenge        string   `json:"challenge"`
@@ -862,5 +865,14 @@ func TestCSCSignerPortalPasskeyLoginAndSelfService(t *testing.T) {
 	})
 	if finishB2.Code != http.StatusOK {
 		t.Fatalf("Bob Passkey login after upgrade failed: %d %s", finishB2.Code, finishB2.Body.String())
+	}
+	var bobSess struct{ SessionToken string `json:"session_token"` }
+	_ = json.Unmarshal(finishB2.Body.Bytes(), &bobSess)
+
+	bobThirdPK := fakeEncryptedPasskey(t, "pk_bob_login_03", "Bob Backup Passkey")
+	bobThirdPK.PublicKeySPKI = base64.RawURLEncoding.EncodeToString(bobSPKI)
+	addPKRec := cscPostJSON(t, srv, "/me/api/passkeys", bobSess.SessionToken, map[string]any{"passkey": bobThirdPK})
+	if addPKRec.Code != http.StatusOK {
+		t.Fatalf("self-service add passkey failed: %d %s", addPKRec.Code, addPKRec.Body.String())
 	}
 }

@@ -426,11 +426,11 @@ Face ID**) senza mai conservare il seed TOTP in chiaro sul server:
    credenziali effimere usate solo in RAM per quella singola firma (e azzerate
    subito dopo `signHash`).
 5. **Area firmatario self-service (`https://sign.example.com/`):** ogni firmatario
-   registrato può accedere con la propria **Passkey** (verifica crittografica
-   WebAuthn ES256/RS256 lato server con challenge monouso e `UV` obbligatorio,
-   oppure con un proprio Bearer Token Darkline) per vedere lo stato del certificato,
-   generare o revocare i propri **Bearer Token Darkline**, aggiungere o rimuovere
-   Passkey e configurare/testare le notifiche Sidetone.
+   registrato può accedere esclusivamente con la propria **Passkey** (verifica
+   crittografica WebAuthn ES256/RS256 lato server con challenge monouso e `UV`
+   obbligatorio) per vedere lo stato del certificato, generare o revocare i propri
+   **Bearer Token Darkline**, aggiungere o rimuovere Passkey e configurare/testare
+   le notifiche Sidetone.
 
 In alternativa è sempre possibile passare gli stessi parametri come flag espliciti
 (`--public-url`, `--vault-dir`, `--vault-key-env`, `--admin-token-env`,
