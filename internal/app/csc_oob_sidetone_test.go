@@ -1229,3 +1229,55 @@ func TestCSCOOBSidetoneFDContractBinary(t *testing.T) {
 		}
 	}
 }
+
+func TestCSCContainerEnvFallbacksZeroShellCMD(t *testing.T) {
+	dir := t.TempDir()
+	const cscTok = "env-fallback-csc-token-0123456789"
+	const stTok = "whk_env_fallback_sidetone_123456"
+
+	t.Setenv("ARUBA_CSC_TOKEN", cscTok)
+	t.Setenv("ARUBA_CSC_PUBLIC_URL", "https://sign.ship.example")
+	t.Setenv("ARUBA_CSC_ENV_PROFILE", "personale")
+	t.Setenv("ARUBA_CSC_SIDETONE_MODE", "reply")
+	t.Setenv("ARUBA_CSC_SIDETONE_WEBHOOK", "true")
+	t.Setenv("SIDETONE_TOKEN", stTok)
+	t.Setenv("ARUBA_USERNAME", "test-user")
+	t.Setenv("ARUBA_PASSWORD", "test-password")
+
+	mockST := newMockSidetoneServer(t, stTok)
+	outR, outW := io.Pipe()
+	var errBuf bytes.Buffer
+	cli := &CLI{JSON: true, Out: outW, Err: &errBuf}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		// Exact Dockerfile CMD flags (only listen port and sidetone-url overridden for test).
+		err := cli.run(ctx, []string{
+			"--json", "csc", "serve",
+			"--allow-non-loopback",
+			"--listen", "127.0.0.1:0",
+			"--tls=false",
+			"--token-env", "ARUBA_CSC_TOKEN",
+			"--state-dir", dir,
+			"--sidetone-url", mockST.URL(),
+		})
+		outW.Close()
+		done <- err
+	}()
+
+	var startup map[string]any
+	if err := json.NewDecoder(outR).Decode(&startup); err != nil {
+		cancel()
+		<-done
+		t.Fatalf("decode startup JSON: %v (stderr=%s)", err, errBuf.String())
+	}
+	if startup["url"] != "https://sign.ship.example" || startup["oob_approval"] != "reply" || startup["sidetone_webhook"] != true {
+		t.Fatalf("unexpected container env fallback startup: %+v", startup)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("shutdown error: %v", err)
+	}
+}

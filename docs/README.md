@@ -383,29 +383,29 @@ Dietro un reverse proxy TLS (Coolify/Traefik) si abilita in modo esplicito:
   `otp_uri_env`, solo nomi di variabili). Impostare `--state-dir /tmp` per i file
   di lock e finestra OTP.
 
-Esempio di comando su Coolify (Dockerfile build, porta esposta `8080`, healthcheck
-HTTP `/healthz`, dominio HTTPS `https://sign.example.com`):
+Esempio di deploy su Coolify o OpenShip (Dockerfile build `FROM scratch`, porta
+esposta `8080`, healthcheck HTTP `/healthz`, dominio HTTPS `https://sign.example.com`).
+Il `CMD` del `Dockerfile` non richiede shell né override del comando: legge le
+opzioni non segrete dalle variabili `ARUBA_CSC_*` e i segreti dalle variabili
+indicate (`ARUBA_CSC_TOKEN`, `ARUBA_USERNAME`, `ARUBA_PASSWORD`, opzionale
+`ARUBA_OTP_URI`, `SIDETONE_TOKEN`):
 
-```sh
+```env
 # Modalità 1: 1-tap Approval su Sidetone + auto-OTP lato server
-# Env Coolify (Secret): ARUBA_CSC_TOKEN, ARUBA_USERNAME, ARUBA_PASSWORD,
-#                       ARUBA_OTP_URI, SIDETONE_TOKEN (whk_...)
-/aruba-sign csc serve \
-  --allow-non-loopback --listen 0.0.0.0:8080 --tls=false \
-  --public-url https://sign.example.com \
-  --token-env ARUBA_CSC_TOKEN \
-  --env-profile personale --state-dir /tmp \
-  --sidetone-mode approval --sidetone-token-env SIDETONE_TOKEN --sidetone-webhook
+ARUBA_CSC_PUBLIC_URL=https://sign.example.com
+ARUBA_CSC_ENV_PROFILE=personale
+ARUBA_CSC_SIDETONE_MODE=approval
+ARUBA_CSC_SIDETONE_WEBHOOK=true
+# Segreti (Secret env su Coolify / OpenShip):
+# ARUBA_CSC_TOKEN, ARUBA_USERNAME, ARUBA_PASSWORD, ARUBA_OTP_URI, SIDETONE_TOKEN (whk_...)
 
 # Modalità 2: OTP Aruba nella risposta Sidetone (nessun ARUBA_OTP_URI sul server)
-# Env Coolify (Secret): ARUBA_CSC_TOKEN, ARUBA_USERNAME, ARUBA_PASSWORD, SIDETONE_TOKEN
-/aruba-sign csc serve \
-  --allow-non-loopback --listen 0.0.0.0:8080 --tls=false \
-  --public-url https://sign.example.com \
-  --token-env ARUBA_CSC_TOKEN \
-  --env-profile personale --state-dir /tmp \
-  --sidetone-mode reply --sidetone-token-env SIDETONE_TOKEN --sidetone-webhook
+# ARUBA_CSC_SIDETONE_MODE=reply
 ```
+
+In alternativa è sempre possibile passare gli stessi parametri come flag espliciti
+(`--public-url`, `--env-profile`, `--sidetone-mode`, `--sidetone-token-env`,
+`--sidetone-webhook`).
 
 Su **Darkline** (Mac, desktop o iOS, `v1.9.1+`), configurare il provider CSC con URL
 `https://sign.example.com`, autenticazione Bearer (`ARUBA_CSC_TOKEN`) oppure OAuth2

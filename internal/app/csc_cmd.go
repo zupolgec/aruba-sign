@@ -65,6 +65,70 @@ func (c *CLI) cscCommand() *cobra.Command {
 		Short: "Avvia il server CSC API v2 (loopback locale o opt-in container/reverse-proxy)",
 		Long:  "Avvia un server HTTP/HTTPS conforme a CSC API v2.0.0.0 protetto da Bearer token /\nOAuth2 client_credentials. Di default ascolta solo su loopback con HTTPS effimero.\nSupporta opzionalmente approvazione push OOB via Sidetone (HTTP 202 + authorizeCheck)\ne modalità container/reverse-proxy opt-in (--allow-non-loopback + --public-url).\nNessun segreto viene scritto su disco o negli argomenti della riga di comando.",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Optional non-secret container config fallbacks (for FROM scratch
+			// images where no shell is available to override CMD flags).
+			if !cmd.Flags().Changed("public-url") {
+				if v := strings.TrimSpace(os.Getenv("ARUBA_CSC_PUBLIC_URL")); v != "" {
+					publicURL = v
+				}
+			}
+			if !cmd.Flags().Changed("env-profile") {
+				if v := strings.TrimSpace(os.Getenv("ARUBA_CSC_ENV_PROFILE")); v != "" {
+					envProfile = v
+				}
+			}
+			if !cmd.Flags().Changed("domain") {
+				if v := strings.TrimSpace(os.Getenv("ARUBA_CSC_DOMAIN")); v != "" {
+					envDomain = v
+				}
+			}
+			if !cmd.Flags().Changed("certificate") {
+				if v := strings.TrimSpace(os.Getenv("ARUBA_CSC_CERTIFICATE")); v != "" {
+					envCertificate = v
+				}
+			}
+			if !cmd.Flags().Changed("endpoint") {
+				if v := strings.TrimSpace(os.Getenv("ARUBA_CSC_ENDPOINT")); v != "" {
+					envEndpoint = v
+				}
+			}
+			if !cmd.Flags().Changed("otp-mode") {
+				if v := strings.TrimSpace(os.Getenv("ARUBA_CSC_OTP_MODE")); v != "" {
+					otpMode = v
+				}
+			}
+			if !cmd.Flags().Changed("sidetone-mode") {
+				if v := strings.TrimSpace(os.Getenv("ARUBA_CSC_SIDETONE_MODE")); v != "" {
+					sidetoneMode = v
+					if !cmd.Flags().Changed("sidetone-token-env") && !cmd.Flags().Changed("sidetone-token-fd") && sidetoneMode != "off" {
+						if name := strings.TrimSpace(os.Getenv("ARUBA_CSC_SIDETONE_TOKEN_ENV")); name != "" {
+							sidetoneTokenEnv = name
+						} else if strings.TrimSpace(os.Getenv("SIDETONE_TOKEN")) != "" {
+							sidetoneTokenEnv = "SIDETONE_TOKEN"
+						}
+					}
+				}
+			}
+			if !cmd.Flags().Changed("sidetone-webhook") {
+				if v := strings.TrimSpace(os.Getenv("ARUBA_CSC_SIDETONE_WEBHOOK")); strings.EqualFold(v, "true") || v == "1" {
+					sidetoneWebhook = true
+				}
+			}
+			if !cmd.Flags().Changed("sidetone-title") {
+				if v := strings.TrimSpace(os.Getenv("ARUBA_CSC_SIDETONE_TITLE")); v != "" {
+					sidetoneTitle = v
+				}
+			}
+			if !cmd.Flags().Changed("sidetone-device") {
+				if v := strings.TrimSpace(os.Getenv("ARUBA_CSC_SIDETONE_DEVICE")); v != "" {
+					for _, part := range strings.Split(v, ",") {
+						if p := strings.TrimSpace(part); p != "" {
+							sidetoneDevices = append(sidetoneDevices, p)
+						}
+					}
+				}
+			}
+
 			if otpMode != "any" && otpMode != "auto" && otpMode != "explicit" {
 				return fail(2, "otp_mode", "valore non valido per --otp-mode: usare any, auto oppure explicit")
 			}
