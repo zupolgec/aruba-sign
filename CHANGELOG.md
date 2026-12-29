@@ -19,11 +19,17 @@ Formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/); versioni
   Aruba in risposta push (senza seed sul server), polling + webhook callback opzionale
   (`--sidetone-webhook`, `POST /csc/v2/oob/sidetone/callback` con Bearer constant-time)
   e ritiro/cancellazione automatica delle notifiche scadute o annullate.
-- Modalità container/reverse-proxy opt-in per self-hosting (es. Coolify/Traefik):
+- Modalità container/reverse-proxy opt-in per self-hosting (es. Coolify/OpenShip/Traefik):
   `--allow-non-loopback`, `--public-url`, `--state-dir`, profili headless `--store env`
-  e `--env-profile`, endpoint `/healthz` non autenticato minimale, sottocomando
-  `aruba-sign csc healthcheck` e `Dockerfile` multi-stage minimale `FROM scratch`
-  (`CGO_ENABLED=0`, `USER 65532:65532`).
+  e `--env-profile`, fallback env non-segreti `ARUBA_CSC_*`, endpoint `/healthz` non
+  autenticato minimale, sottocomando `aruba-sign csc healthcheck` e `Dockerfile`
+  multi-stage minimale `FROM scratch` (`CGO_ENABLED=0`, `USER 65532:65532`).
+- Modalità multi-utente cifrata (`--vault-dir` / `ARUBA_CSC_VAULT_DIR`, AES-256-GCM
+  su `/data/vault.json` con `ARUBA_CSC_VAULT_KEY`, pannello `/admin` protetto da
+  `ARUBA_CSC_ADMIN_TOKEN`, link di registrazione monouso `/enroll/<token>` con verifica
+  Aruba `listCert`, token Darkline isolati per singolo `credentialID`) e approvazione
+  **Passkey WebAuthn PRF** (`/oob/<tx>` + WebCrypto TOTP lato browser, così il seed
+  `otpauth://totp/...` non è mai noto in chiaro al server).
 
 ## [0.6.2] - 2026-12-29
 

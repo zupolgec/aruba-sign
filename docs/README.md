@@ -391,21 +391,42 @@ indicate (`ARUBA_CSC_TOKEN`, `ARUBA_USERNAME`, `ARUBA_PASSWORD`, opzionale
 `ARUBA_OTP_URI`, `SIDETONE_TOKEN`):
 
 ```env
-# Modalità 1: 1-tap Approval su Sidetone + auto-OTP lato server
+# Modalità single-user via env (senza volume persistente)
 ARUBA_CSC_PUBLIC_URL=https://sign.example.com
 ARUBA_CSC_ENV_PROFILE=personale
-ARUBA_CSC_SIDETONE_MODE=approval
+ARUBA_CSC_SIDETONE_MODE=reply
 ARUBA_CSC_SIDETONE_WEBHOOK=true
-# Segreti (Secret env su Coolify / OpenShip):
-# ARUBA_CSC_TOKEN, ARUBA_USERNAME, ARUBA_PASSWORD, ARUBA_OTP_URI, SIDETONE_TOKEN (whk_...)
-
-# Modalità 2: OTP Aruba nella risposta Sidetone (nessun ARUBA_OTP_URI sul server)
-# ARUBA_CSC_SIDETONE_MODE=reply
+# Segreti: ARUBA_CSC_TOKEN, ARUBA_USERNAME, ARUBA_PASSWORD, SIDETONE_TOKEN (whk_...)
 ```
 
+### Modalità multi-utente + Passkey WebAuthn PRF (zero seed TOTP sul server)
+
+Per gestire più firmatari (ognuno con proprio username/password Aruba, proprio
+token Darkline isolato, eventuale token Sidetone dedicato e una o più **Passkey
+Face ID**) senza mai conservare il seed TOTP in chiaro sul server:
+
+1. Montare un volume persistente su `/data` e impostare:
+   - `ARUBA_CSC_PUBLIC_URL=https://sign.example.com`
+   - `ARUBA_CSC_VAULT_DIR=/data`
+   - `ARUBA_CSC_VAULT_KEY` *(Secret)* — chiave master AES-256-GCM per cifrare `/data/vault.json` a riposo
+   - `ARUBA_CSC_ADMIN_TOKEN` *(Secret)* — Bearer token per `/admin`
+   - `ARUBA_CSC_SIDETONE_MODE=reply`, `ARUBA_CSC_SIDETONE_WEBHOOK=true`, `SIDETONE_TOKEN` *(Secret, `whk_...`)*
+2. Aprire `https://sign.example.com/admin`, autenticarsi con `ARUBA_CSC_ADMIN_TOKEN`
+   e generare un link invito monouso (`https://sign.example.com/enroll/<token>`, valido 15 min).
+3. Il firmatario apre il link su iPhone/Mac Safari, inserisce credenziali Aruba e
+   l'URI `otpauth://totp/...`: il browser registra una **Passkey con estensione
+   WebAuthn PRF**, cifra l'URI in locale con AES-256-GCM e invia al server **solo
+   il blob cifrato** (il server verifica `listCert`, salva il profilo nel vault
+   cifrato e mostra una sola volta il Bearer token Darkline dedicato a quell'utente).
+4. A ogni firma da Darkline (`HTTP 202` + `authorizeCheck`), la notifica Sidetone
+   porta il link `https://sign.example.com/oob/<tx>`: un tocco apre Safari,
+   Face ID deriva la chiave PRF e decifra il seed solo in memoria del browser,
+   calcola l'OTP TOTP via WebCrypto (`HMAC-SHA256`) e invia al server **solo
+   l'OTP monouso** (con fallback manuale OTP o risposta Sidetone).
+
 In alternativa è sempre possibile passare gli stessi parametri come flag espliciti
-(`--public-url`, `--env-profile`, `--sidetone-mode`, `--sidetone-token-env`,
-`--sidetone-webhook`).
+(`--public-url`, `--vault-dir`, `--vault-key-env`, `--admin-token-env`,
+`--env-profile`, `--sidetone-mode`, `--sidetone-token-env`, `--sidetone-webhook`).
 
 Su **Darkline** (Mac, desktop o iOS, `v1.9.1+`), configurare il provider CSC con URL
 `https://sign.example.com`, autenticazione Bearer (`ARUBA_CSC_TOKEN`) oppure OAuth2

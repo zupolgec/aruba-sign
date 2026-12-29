@@ -21,14 +21,15 @@ RUN CGO_ENABLED=0 go build \
     -o /out/aruba-sign \
     ./cmd/aruba-sign
 
-# Minimal writable state/temp directory for non-root UID 65532 (locks & OTP window timestamps).
-RUN mkdir -p /out/tmp && chown 65532:65532 /out/tmp && chmod 0700 /out/tmp
+# Minimal writable state/temp and persistent vault directories for non-root UID 65532.
+RUN mkdir -p /out/tmp /out/data && chown 65532:65532 /out/tmp /out/data && chmod 0700 /out/tmp /out/data
 
 FROM scratch
 
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /out/aruba-sign /aruba-sign
 COPY --from=builder --chown=65532:65532 /out/tmp /tmp
+COPY --from=builder --chown=65532:65532 /out/data /data
 
 USER 65532:65532
 

@@ -30,6 +30,7 @@ type mockSidetoneEvent struct {
 	ID            string
 	Title         string
 	Body          string
+	URL           string
 	Kind          string // "approval" | "text" | "reply"
 	Status        string // "pending" | "approved" | "denied" | "replied" | "expired" | "canceled"
 	ReplyText     string
@@ -139,6 +140,7 @@ func (m *mockSidetoneServer) handleWebhookAPI(w http.ResponseWriter, r *http.Req
 			ID:     id,
 			Title:  req.Title,
 			Body:   req.Body,
+			URL:    req.URL,
 			Status: "pending",
 		}
 		if req.Response != nil {

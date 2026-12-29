@@ -134,11 +134,14 @@ Other operations:
   (also checkable via `aruba-sign csc healthcheck`). Supports OOB push approval via Sidetone
   (`HTTP 202` + `POST /csc/v2/credentials/authorizeCheck`, `--sidetone-mode approval|reply`,
   `--sidetone-token-env` / `--sidetone-token-fd`, optional `--sidetone-webhook` callback).
-  Non-loopback binding (for reverse-proxy/Coolify containers) is refused unless
+  Non-loopback binding (for reverse-proxy/Coolify/OpenShip containers) is refused unless
   `--allow-non-loopback` is passed together with explicit `--listen`, explicit
-  `--token-env`/`--token-fd`, and `--public-url https://...` (when `--tls=false`); headless
-  containers can use `--store env` profiles or `--env-profile NAME` with `--state-dir /tmp`.
-  Only start `csc serve` when the user explicitly asks to expose a CSC bridge.
+  `--token-env`/`--token-fd` (or `--vault-dir`), and `--public-url https://...` (when
+  `--tls=false`); headless containers can use `--store env` profiles, `--env-profile NAME`
+  or `--vault-dir /data` (multi-user AES-256-GCM encrypted vault with `/admin`, one-time
+  `/enroll/<token>` and client-side Passkey WebAuthn PRF `/oob/<tx>` so plaintext TOTP
+  seeds never reach the server) with `--state-dir /tmp`. Only start `csc serve` when the
+  user explicitly asks to expose a CSC bridge.
 
 ## Verifying and inspecting (local, no signing)
 

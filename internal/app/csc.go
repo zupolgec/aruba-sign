@@ -507,9 +507,11 @@ type authHandleEntry struct {
 	Hashes        [][]byte
 	HashAlgoOID   string
 	NumSignatures int
+	Description   string
 	SADTTL        time.Duration
 	EventID       string
 	CorrelationID string
+	TxTokenHash   [32]byte
 	Mode          OOBApprovalMode
 	CreatedAt     time.Time
 	ExpiresAt     time.Time
@@ -546,6 +548,7 @@ type authHandleStore struct {
 	mu        sync.Mutex
 	entries   map[[32]byte]*authHandleEntry
 	byEventID map[string][32]byte
+	byTxHash  map[[32]byte][32]byte
 	now       func() time.Time
 }
 
@@ -556,11 +559,12 @@ func newAuthHandleStore(now func() time.Time) *authHandleStore {
 	return &authHandleStore{
 		entries:   map[[32]byte]*authHandleEntry{},
 		byEventID: map[string][32]byte{},
+		byTxHash:  map[[32]byte][32]byte{},
 		now:       now,
 	}
 }
 
-func (a *authHandleStore) create(credID string, hashes [][]byte, hashAlgoOID string, sadTTL time.Duration, eventID, correlationID string, mode OOBApprovalMode, ttl time.Duration) (string, error) {
+func (a *authHandleStore) create(credID string, hashes [][]byte, hashAlgoOID, description string, sadTTL time.Duration, eventID, correlationID, txToken string, mode OOBApprovalMode, ttl time.Duration) (string, error) {
 	handle, err := randomSecretToken()
 	if err != nil {
 		return "", err
@@ -571,6 +575,10 @@ func (a *authHandleStore) create(credID string, hashes [][]byte, hashAlgoOID str
 		copied[i] = append([]byte(nil), h...)
 	}
 	now := a.now()
+	var txHash [32]byte
+	if txToken != "" {
+		txHash = sha256.Sum256([]byte(txToken))
+	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -582,9 +590,11 @@ func (a *authHandleStore) create(credID string, hashes [][]byte, hashAlgoOID str
 		Hashes:        copied,
 		HashAlgoOID:   hashAlgoOID,
 		NumSignatures: len(copied),
+		Description:   sanitizeNotificationText(description, 200),
 		SADTTL:        sadTTL,
 		EventID:       eventID,
 		CorrelationID: correlationID,
+		TxTokenHash:   txHash,
 		Mode:          mode,
 		CreatedAt:     now,
 		ExpiresAt:     now.Add(ttl),
@@ -593,7 +603,83 @@ func (a *authHandleStore) create(credID string, hashes [][]byte, hashAlgoOID str
 	if eventID != "" {
 		a.byEventID[eventID] = key
 	}
+	if txToken != "" {
+		a.byTxHash[txHash] = key
+	}
 	return handle, nil
+}
+
+func (a *authHandleStore) peekByTx(txToken string) (*authHandleEntry, bool) {
+	if txToken == "" {
+		return nil, false
+	}
+	txHash := sha256.Sum256([]byte(txToken))
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	key, ok := a.byTxHash[txHash]
+	if !ok {
+		return nil, false
+	}
+	entry, ok := a.entries[key]
+	if !ok || entry.Consumed || entry.Status != OOBStatusPending || !now.Before(entry.ExpiresAt) {
+		return nil, false
+	}
+	cp := *entry
+	cp.ReplyOTP = ""
+	return &cp, true
+}
+
+func (a *authHandleStore) approveByTx(txToken, otp string) (eventID, credID string, ok bool) {
+	if txToken == "" || otp == "" {
+		return "", "", false
+	}
+	txHash := sha256.Sum256([]byte(txToken))
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	key, exists := a.byTxHash[txHash]
+	if !exists {
+		return "", "", false
+	}
+	entry, exists := a.entries[key]
+	if !exists || entry.Consumed || entry.Status != OOBStatusPending || !now.Before(entry.ExpiresAt) {
+		return "", "", false
+	}
+	entry.Status = OOBStatusReplied
+	entry.ReplyOTP = otp
+	delete(a.byTxHash, txHash)
+	if !entry.Withdrawn && entry.EventID != "" {
+		entry.Withdrawn = true
+		eventID = entry.EventID
+	}
+	return eventID, entry.CredentialID, true
+}
+
+func (a *authHandleStore) denyByTx(txToken string) (eventID, credID string, ok bool) {
+	if txToken == "" {
+		return "", "", false
+	}
+	txHash := sha256.Sum256([]byte(txToken))
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	key, exists := a.byTxHash[txHash]
+	if !exists {
+		return "", "", false
+	}
+	entry, exists := a.entries[key]
+	if !exists || entry.Consumed || entry.Status != OOBStatusPending || !now.Before(entry.ExpiresAt) {
+		return "", "", false
+	}
+	entry.Status = OOBStatusDenied
+	entry.ReplyOTP = ""
+	delete(a.byTxHash, txHash)
+	if !entry.Withdrawn && entry.EventID != "" {
+		entry.Withdrawn = true
+		eventID = entry.EventID
+	}
+	return eventID, entry.CredentialID, true
 }
 
 // applyCallback records an OOB answer delivered via webhook callback.
@@ -625,7 +711,8 @@ func (a *authHandleStore) applyCallback(eventID, correlationID string, st OOBSta
 
 // checkAndConsume inspects a pending handle, polling the OOB backend outside
 // the lock when due, and atomically consumes the handle upon terminal state.
-func (a *authHandleStore) checkAndConsume(handle string, pollFn func(eventID string) (OOBStatus, error), pollInterval time.Duration) (authCheckResult, []string) {
+// If scopedCredID is non-empty, handles belonging to other credentials are rejected.
+func (a *authHandleStore) checkAndConsume(handle, scopedCredID string, pollFn func(credID, eventID string) (OOBStatus, error), pollInterval time.Duration) (authCheckResult, []oobCancelItem) {
 	if handle == "" {
 		return authCheckResult{Outcome: authCheckInvalid}, nil
 	}
@@ -640,24 +727,29 @@ func (a *authHandleStore) checkAndConsume(handle string, pollFn func(eventID str
 		a.mu.Unlock()
 		return authCheckResult{Outcome: authCheckInvalid}, expiredToCancel
 	}
-	if !now.Before(entry.ExpiresAt) {
-		cancelID := a.markTerminalLocked(key, entry, true)
+	if scopedCredID != "" && entry.CredentialID != scopedCredID {
 		a.mu.Unlock()
-		return authCheckResult{Outcome: authCheckExpired, CancelEventID: cancelID}, expiredToCancel
+		return authCheckResult{Outcome: authCheckInvalid}, expiredToCancel
+	}
+	if !now.Before(entry.ExpiresAt) {
+		cancelItem := a.markTerminalLocked(key, entry, true)
+		a.mu.Unlock()
+		return authCheckResult{Outcome: authCheckExpired, CancelEventID: cancelItem.EventID, CredentialID: cancelItem.CredentialID}, expiredToCancel
 	}
 
-	var pollEventID string
-	if entry.Status == OOBStatusPending && pollFn != nil && !entry.PollInFlight {
+	var pollEventID, pollCredID string
+	if entry.Status == OOBStatusPending && pollFn != nil && entry.EventID != "" && !entry.PollInFlight {
 		if entry.LastPollAt.IsZero() || pollInterval <= 0 || !now.Before(entry.LastPollAt.Add(pollInterval)) {
 			entry.LastPollAt = now
 			entry.PollInFlight = true
 			pollEventID = entry.EventID
+			pollCredID = entry.CredentialID
 		}
 	}
 	a.mu.Unlock()
 
 	if pollEventID != "" {
-		polled, err := pollFn(pollEventID)
+		polled, err := pollFn(pollCredID, pollEventID)
 		a.mu.Lock()
 		if cur, exists := a.entries[key]; exists {
 			cur.PollInFlight = false
@@ -680,8 +772,8 @@ func (a *authHandleStore) checkAndConsume(handle string, pollFn func(eventID str
 		return authCheckResult{Outcome: authCheckInvalid}, expiredToCancel
 	}
 	if !now.Before(entry.ExpiresAt) {
-		cancelID := a.markTerminalLocked(key, entry, true)
-		return authCheckResult{Outcome: authCheckExpired, CancelEventID: cancelID}, expiredToCancel
+		cancelItem := a.markTerminalLocked(key, entry, true)
+		return authCheckResult{Outcome: authCheckExpired, CancelEventID: cancelItem.EventID, CredentialID: cancelItem.CredentialID}, expiredToCancel
 	}
 
 	switch entry.Status {
@@ -690,8 +782,8 @@ func (a *authHandleStore) checkAndConsume(handle string, pollFn func(eventID str
 
 	case OOBStatusApproved:
 		if entry.Mode != OOBModeApproval {
-			cancelID := a.markTerminalLocked(key, entry, true)
-			return authCheckResult{Outcome: authCheckDenied, CancelEventID: cancelID}, expiredToCancel
+			cancelItem := a.markTerminalLocked(key, entry, true)
+			return authCheckResult{Outcome: authCheckDenied, CancelEventID: cancelItem.EventID, CredentialID: cancelItem.CredentialID}, expiredToCancel
 		}
 		res := authCheckResult{
 			Outcome:      authCheckApproved,
@@ -705,13 +797,13 @@ func (a *authHandleStore) checkAndConsume(handle string, pollFn func(eventID str
 
 	case OOBStatusReplied:
 		if entry.Mode != OOBModeReply {
-			cancelID := a.markTerminalLocked(key, entry, true)
-			return authCheckResult{Outcome: authCheckDenied, CancelEventID: cancelID}, expiredToCancel
+			cancelItem := a.markTerminalLocked(key, entry, true)
+			return authCheckResult{Outcome: authCheckDenied, CancelEventID: cancelItem.EventID, CredentialID: cancelItem.CredentialID}, expiredToCancel
 		}
 		otp, valid := normalizeOOBReplyOTP(entry.ReplyOTP)
 		if !valid {
-			cancelID := a.markTerminalLocked(key, entry, true)
-			return authCheckResult{Outcome: authCheckInvalidOTP, CancelEventID: cancelID}, expiredToCancel
+			cancelItem := a.markTerminalLocked(key, entry, true)
+			return authCheckResult{Outcome: authCheckInvalidOTP, CancelEventID: cancelItem.EventID, CredentialID: cancelItem.CredentialID}, expiredToCancel
 		}
 		res := authCheckResult{
 			Outcome:      authCheckApproved,
@@ -725,58 +817,66 @@ func (a *authHandleStore) checkAndConsume(handle string, pollFn func(eventID str
 		return res, expiredToCancel
 
 	case OOBStatusExpired:
-		cancelID := a.markTerminalLocked(key, entry, true)
-		return authCheckResult{Outcome: authCheckExpired, CancelEventID: cancelID}, expiredToCancel
+		cancelItem := a.markTerminalLocked(key, entry, true)
+		return authCheckResult{Outcome: authCheckExpired, CancelEventID: cancelItem.EventID, CredentialID: cancelItem.CredentialID}, expiredToCancel
 
 	default:
 		// OOBStatusDenied, OOBStatusCanceled, or any unknown state.
-		cancelID := a.markTerminalLocked(key, entry, true)
-		return authCheckResult{Outcome: authCheckDenied, CancelEventID: cancelID}, expiredToCancel
+		cancelItem := a.markTerminalLocked(key, entry, true)
+		return authCheckResult{Outcome: authCheckDenied, CancelEventID: cancelItem.EventID, CredentialID: cancelItem.CredentialID}, expiredToCancel
 	}
 }
 
-func (a *authHandleStore) markTerminalLocked(key [32]byte, entry *authHandleEntry, wantCancel bool) string {
+type oobCancelItem struct {
+	CredentialID string
+	EventID      string
+}
+
+func (a *authHandleStore) markTerminalLocked(key [32]byte, entry *authHandleEntry, wantCancel bool) oobCancelItem {
 	entry.Consumed = true
 	entry.ReplyOTP = ""
 	if entry.EventID != "" {
 		delete(a.byEventID, entry.EventID)
 	}
-	var cancelID string
+	var zeroHash [32]byte
+	if entry.TxTokenHash != zeroHash {
+		delete(a.byTxHash, entry.TxTokenHash)
+	}
+	var out oobCancelItem
 	if wantCancel && !entry.Withdrawn && entry.EventID != "" {
 		entry.Withdrawn = true
-		cancelID = entry.EventID
+		out = oobCancelItem{CredentialID: entry.CredentialID, EventID: entry.EventID}
 	}
-	// Delete immediately so expired/used handles cannot accumulate in memory.
 	delete(a.entries, key)
-	return cancelID
+	return out
 }
 
-func (a *authHandleStore) sweepExpired() []string {
+func (a *authHandleStore) sweepExpired() []oobCancelItem {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.sweepExpiredLocked(a.now())
 }
 
-func (a *authHandleStore) sweepExpiredLocked(now time.Time) []string {
-	var toCancel []string
+func (a *authHandleStore) sweepExpiredLocked(now time.Time) []oobCancelItem {
+	var toCancel []oobCancelItem
 	for k, e := range a.entries {
 		if !now.Before(e.ExpiresAt) {
-			if id := a.markTerminalLocked(k, e, true); id != "" {
-				toCancel = append(toCancel, id)
+			if item := a.markTerminalLocked(k, e, true); item.EventID != "" {
+				toCancel = append(toCancel, item)
 			}
 		}
 	}
 	return toCancel
 }
 
-func (a *authHandleStore) cancelAllPending() []string {
+func (a *authHandleStore) cancelAllPending() []oobCancelItem {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	var toCancel []string
+	var toCancel []oobCancelItem
 	for k, e := range a.entries {
 		if !e.Consumed && e.Status == OOBStatusPending {
-			if id := a.markTerminalLocked(k, e, true); id != "" {
-				toCancel = append(toCancel, id)
+			if item := a.markTerminalLocked(k, e, true); item.EventID != "" {
+				toCancel = append(toCancel, item)
 			}
 		} else {
 			a.markTerminalLocked(k, e, false)
@@ -884,6 +984,11 @@ func itoaSimple(n int) string {
 	return string(digits[i:])
 }
 
+type oauthTokenEntry struct {
+	expiresAt    time.Time
+	scopedCredID string
+}
+
 // authTokenStore holds the static/generated Bearer token (also acting as OAuth2
 // client_secret) and any dynamically issued OAuth2 client_credentials tokens.
 type authTokenStore struct {
@@ -891,7 +996,7 @@ type authTokenStore struct {
 	clientID    string
 	now         func() time.Time
 	mu          sync.Mutex
-	oauthTokens map[[32]byte]time.Time
+	oauthTokens map[[32]byte]oauthTokenEntry
 }
 
 func newAuthTokenStore(staticToken, clientID string, now func() time.Time) *authTokenStore {
@@ -905,30 +1010,30 @@ func newAuthTokenStore(staticToken, clientID string, now func() time.Time) *auth
 		staticToken: staticToken,
 		clientID:    clientID,
 		now:         now,
-		oauthTokens: map[[32]byte]time.Time{},
+		oauthTokens: map[[32]byte]oauthTokenEntry{},
 	}
 }
 
-func (a *authTokenStore) validateBearer(token string) bool {
+func (a *authTokenStore) validateBearer(token string) (string, bool) {
 	if token == "" {
-		return false
+		return "", false
 	}
 	if a.staticToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.staticToken)) == 1 {
-		return true
+		return "", true
 	}
 	key := sha256.Sum256([]byte(token))
 	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	exp, ok := a.oauthTokens[key]
+	entry, ok := a.oauthTokens[key]
 	if !ok {
-		return false
+		return "", false
 	}
-	if !now.Before(exp) {
+	if !now.Before(entry.expiresAt) {
 		delete(a.oauthTokens, key)
-		return false
+		return "", false
 	}
-	return true
+	return entry.scopedCredID, true
 }
 
 func (a *authTokenStore) validateClient(clientID, clientSecret string) bool {
@@ -940,7 +1045,7 @@ func (a *authTokenStore) validateClient(clientID, clientSecret string) bool {
 	return okID && okSec
 }
 
-func (a *authTokenStore) issueOAuthToken(ttl time.Duration) (string, int, error) {
+func (a *authTokenStore) issueOAuthToken(ttl time.Duration, scopedCredID string) (string, int, error) {
 	tok, err := randomSecretToken()
 	if err != nil {
 		return "", 0, err
@@ -949,12 +1054,12 @@ func (a *authTokenStore) issueOAuthToken(ttl time.Duration) (string, int, error)
 	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for k, exp := range a.oauthTokens {
-		if !now.Before(exp) {
+	for k, e := range a.oauthTokens {
+		if !now.Before(e.expiresAt) {
 			delete(a.oauthTokens, k)
 		}
 	}
-	a.oauthTokens[key] = now.Add(ttl)
+	a.oauthTokens[key] = oauthTokenEntry{expiresAt: now.Add(ttl), scopedCredID: scopedCredID}
 	return tok, int(ttl.Seconds()), nil
 }
 

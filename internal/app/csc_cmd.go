@@ -57,6 +57,11 @@ func (c *CLI) cscCommand() *cobra.Command {
 		sidetoneCallbackSecretFD int
 		sidetoneCallbackSecretEn string
 		approvalTimeout          time.Duration
+		vaultDir                 string
+		vaultKeyEnv              string
+		vaultKeyFD               int
+		adminTokenEnv            string
+		adminTokenFD             int
 	)
 
 	serve := &cobra.Command{
@@ -128,6 +133,19 @@ func (c *CLI) cscCommand() *cobra.Command {
 					}
 				}
 			}
+			if !cmd.Flags().Changed("vault-dir") {
+				if v := strings.TrimSpace(os.Getenv("ARUBA_CSC_VAULT_DIR")); v != "" {
+					vaultDir = v
+				}
+			}
+			if vaultDir != "" {
+				if !cmd.Flags().Changed("vault-key-env") && !cmd.Flags().Changed("vault-key-fd") && strings.TrimSpace(os.Getenv("ARUBA_CSC_VAULT_KEY")) != "" {
+					vaultKeyEnv = "ARUBA_CSC_VAULT_KEY"
+				}
+				if !cmd.Flags().Changed("admin-token-env") && !cmd.Flags().Changed("admin-token-fd") && strings.TrimSpace(os.Getenv("ARUBA_CSC_ADMIN_TOKEN")) != "" {
+					adminTokenEnv = "ARUBA_CSC_ADMIN_TOKEN"
+				}
+			}
 
 			if otpMode != "any" && otpMode != "auto" && otpMode != "explicit" {
 				return fail(2, "otp_mode", "valore non valido per --otp-mode: usare any, auto oppure explicit")
@@ -178,14 +196,73 @@ func (c *CLI) cscCommand() *cobra.Command {
 				return fail(2, "tls", "--tls-cert-out si usa solo con --tls effimero (senza --tls-cert)")
 			}
 			if allowNonLoopback {
-				if !useTokenFD && tokenEnv == "" {
-					return fail(2, "token", "--allow-non-loopback richiede autenticazione esplicita via --token-env o --token-fd")
+				if !useTokenFD && tokenEnv == "" && vaultDir == "" {
+					return fail(2, "token", "--allow-non-loopback richiede autenticazione esplicita via --token-env, --token-fd oppure --vault-dir")
 				}
 				if useTLS && tlsCertPath == "" {
 					return fail(2, "tls", "--allow-non-loopback con --tls richiede --tls-cert e --tls-key (oppure usare --tls=false dietro reverse proxy HTTPS con --public-url)")
 				}
 				if !useTLS && normalizedPublicURL == "" {
 					return fail(2, "public_url", "--allow-non-loopback con --tls=false (reverse proxy TLS) richiede --public-url https://...")
+				}
+			}
+
+			// Optional persistent multi-user encrypted vault (--vault-dir).
+			var (
+				vaultStore *VaultStore
+				adminToken string
+			)
+			useVaultKeyFD := cmd.Flags().Changed("vault-key-fd")
+			useAdminTokFD := cmd.Flags().Changed("admin-token-fd")
+			if vaultDir != "" {
+				if useVaultKeyFD && vaultKeyEnv != "" {
+					return fail(2, "vault_key", "scegliere --vault-key-fd oppure --vault-key-env, non entrambi")
+				}
+				var vaultKey string
+				switch {
+				case useVaultKeyFD:
+					if vaultKeyFD < 3 {
+						return fail(2, "vault_key_fd", "valore non valido per --vault-key-fd: usare un descriptor privato >= 3")
+					}
+					b, err := readFD(vaultKeyFD)
+					if err != nil {
+						return err
+					}
+					vaultKey = strings.TrimSpace(string(b))
+				case vaultKeyEnv != "":
+					if !validEnvVarName(vaultKeyEnv) {
+						return fail(2, "vault_key_env", "valore non valido per --vault-key-env: indicare il nome della variabile d'ambiente")
+					}
+					vaultKey = strings.TrimSpace(os.Getenv(vaultKeyEnv))
+				default:
+					return fail(2, "vault_key", "--vault-dir richiede --vault-key-env (es. ARUBA_CSC_VAULT_KEY) oppure --vault-key-fd")
+				}
+				var err error
+				vaultStore, err = NewVaultStore(vaultDir, vaultKey, nil)
+				if err != nil {
+					return err
+				}
+				if useAdminTokFD && adminTokenEnv != "" {
+					return fail(2, "admin_token", "scegliere --admin-token-fd oppure --admin-token-env, non entrambi")
+				}
+				switch {
+				case useAdminTokFD:
+					if adminTokenFD < 3 {
+						return fail(2, "admin_token_fd", "valore non valido per --admin-token-fd: usare un descriptor privato >= 3")
+					}
+					b, err := readFD(adminTokenFD)
+					if err != nil {
+						return err
+					}
+					adminToken = strings.TrimSpace(string(b))
+				case adminTokenEnv != "":
+					if !validEnvVarName(adminTokenEnv) {
+						return fail(2, "admin_token_env", "valore non valido per --admin-token-env: indicare il nome della variabile d'ambiente")
+					}
+					adminToken = strings.TrimSpace(os.Getenv(adminTokenEnv))
+				}
+				if adminToken != "" && len(adminToken) < 16 {
+					return fail(2, "admin_token", "il token amministratore deve avere almeno 16 caratteri")
 				}
 			}
 
@@ -203,9 +280,14 @@ func (c *CLI) cscCommand() *cobra.Command {
 				}
 			case tokenEnv != "":
 				token = strings.TrimSpace(os.Getenv(tokenEnv))
-				if len(token) < 16 {
+				if token == "" && vaultStore != nil {
+					// In multi-user vault mode, per-user scoped tokens authenticate CSC calls;
+					// a global ARUBA_CSC_TOKEN is optional.
+				} else if len(token) < 16 {
 					return fail(2, "token", "variabile "+tokenEnv+" mancante o token troppo corto (minimo 16 caratteri)")
 				}
+			case vaultStore != nil:
+				// Per-user vault tokens only (no global static Bearer token).
 			default:
 				var err error
 				token, err = randomSecretToken()
@@ -336,11 +418,15 @@ func (c *CLI) cscCommand() *cobra.Command {
 				OAuthClientID:         oauthClientID,
 				OnlyProfile:           c.Profile,
 				InlineProfiles:        inlineProfiles,
+				Vault:                 vaultStore,
+				AdminToken:            adminToken,
 				StateDir:              stateDir,
 				OTPMode:               otpMode,
 				SADTTL:                sadTTL,
 				CertCacheTTL:          certCacheTTL,
 				Approver:              approver,
+				SidetoneBaseURL:       sidetoneURL,
+				SidetoneTitle:         sidetoneTitle,
 				ApprovalTimeout:       approvalTimeout,
 				WebhookCallbackSecret: webhookCallbackSecret,
 				LogErr:                logErr,
@@ -353,12 +439,12 @@ func (c *CLI) cscCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if len(profiles) == 0 {
+			if len(profiles) == 0 && vaultStore == nil {
 				return &Error{
 					Code:    2,
 					Kind:    "profile",
 					Message: "nessun profilo di firma configurato da esporre via CSC",
-					Hint:    "creare un profilo con aruba-sign profile add NOME --store 1password|keychain|env oppure usare --env-profile NOME",
+					Hint:    "creare un profilo con aruba-sign profile add NOME --store 1password|keychain|env oppure usare --env-profile NOME o --vault-dir DIR",
 				}
 			}
 
@@ -516,6 +602,13 @@ func (c *CLI) cscCommand() *cobra.Command {
 	f.StringVar(&sidetoneCallbackSecretEn, "sidetone-callback-secret-env", "", "variabile d'ambiente opzionale per il Bearer secret callback Sidetone")
 	f.IntVar(&sidetoneCallbackSecretFD, "sidetone-callback-secret-fd", -1, "descriptor privato >=3 opzionale per il Bearer secret callback Sidetone")
 	f.DurationVar(&approvalTimeout, "approval-timeout", cscDefaultApprovalTimeout, "timeout massimo attesa approvazione OOB (30s..10m)")
+
+	// Persistent multi-user encrypted vault & Passkey PRF enrollment/admin options.
+	f.StringVar(&vaultDir, "vault-dir", "", "directory persistente per vault cifrato multi-utente (es. /data; env ARUBA_CSC_VAULT_DIR)")
+	f.StringVar(&vaultKeyEnv, "vault-key-env", "", "variabile d'ambiente chiave master AES-256-GCM del vault (default ARUBA_CSC_VAULT_KEY)")
+	f.IntVar(&vaultKeyFD, "vault-key-fd", -1, "descriptor privato >=3 contenente la chiave master del vault")
+	f.StringVar(&adminTokenEnv, "admin-token-env", "", "variabile d'ambiente Bearer token per /admin (default ARUBA_CSC_ADMIN_TOKEN)")
+	f.IntVar(&adminTokenFD, "admin-token-fd", -1, "descriptor privato >=3 contenente il token /admin")
 
 	// Native healthcheck subcommand for FROM scratch containers (no curl/shell needed).
 	var (

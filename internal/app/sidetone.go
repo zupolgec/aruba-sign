@@ -38,6 +38,7 @@ type OOBRequest struct {
 	CorrelationID    string
 	Title            string
 	Prompt           string
+	URL              string // optional https:// tap destination (e.g. Passkey PRF /oob/<tx> page)
 	Mode             OOBApprovalMode
 	ExpiresInSeconds int
 	CallbackURL      string
@@ -240,6 +241,7 @@ type sidetoneWebhookResponseSpec struct {
 type sidetoneWebhookSendRequest struct {
 	Title     string                       `json:"title,omitempty"`
 	Body      string                       `json:"body"`
+	URL       string                       `json:"url,omitempty"`
 	DeviceIDs []string                     `json:"deviceIds,omitempty"`
 	Response  *sidetoneWebhookResponseSpec `json:"response"`
 }
@@ -272,6 +274,7 @@ func (c *SidetoneClient) startWebhook(ctx context.Context, req OOBRequest, title
 	payload := sidetoneWebhookSendRequest{
 		Title:     title,
 		Body:      req.Prompt,
+		URL:       req.URL,
 		DeviceIDs: c.deviceIDs,
 		Response: &sidetoneWebhookResponseSpec{
 			Type:             respType,
@@ -346,6 +349,7 @@ type sidetoneAgentInteractionRequest struct {
 	Title            string   `json:"title"`
 	Prompt           string   `json:"prompt"`
 	Kind             string   `json:"kind"`
+	URL              string   `json:"url,omitempty"`
 	ExpiresInSeconds int      `json:"expiresInSeconds,omitempty"`
 	DeviceIDs        []string `json:"deviceIds,omitempty"`
 }
@@ -378,6 +382,7 @@ func (c *SidetoneClient) startAgentInteraction(ctx context.Context, req OOBReque
 		Title:            title,
 		Prompt:           req.Prompt,
 		Kind:             kind,
+		URL:              req.URL,
 		ExpiresInSeconds: expires,
 		DeviceIDs:        c.deviceIDs,
 	}
